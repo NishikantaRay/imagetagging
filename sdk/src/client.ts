@@ -1,6 +1,7 @@
-import { ConnectionError, errorFromResponse } from './errors.js';
+import { ConnectionError, HangerError, errorFromResponse } from './errors.js';
 import type {
-  Health, ImageInput, ProviderId, Schema, TagResponse,
+  Correction, FieldDef, Health, ImageInput, Job, JobSummary, ProviderId, ResultSet, ResultSetDetail,
+  ResultSetSummary, SavedSchema, Schema, SetImage, SubmittedJob, TagResponse, Taxonomy,
 } from './types.js';
 
 export interface HangerOptions {
@@ -21,6 +22,12 @@ export interface TagOptions {
   provider?: ProviderId;
   /** A specific model id; defaults to the provider's own default. */
   model?: string;
+  /** Append the results to this saved set. */
+  setId?: string;
+  /** Name for a new set. Ignored when `setId` is given. */
+  setName?: string;
+  /** Results are saved to a set by default; pass false to skip saving. */
+  save?: boolean;
   signal?: AbortSignal;
 }
 
@@ -60,8 +67,68 @@ export class Hanger {
   /** Tag one or more products. Images are grouped into products by filename
    *  stem, so `SKU_front.jpg` and `SKU_back.jpg` merge into one result. */
   async tag(images: readonly ImageInput[], options: TagOptions = {}): Promise<TagResponse> {
+    const { form, query } = this.upload('tag', images, options);
+    return this.request<TagResponse>('POST', `/v1/tag${query}`, { body: form, signal: options.signal });
+  }
+
+  /** Start a batch job and return at once. Poll with `getJob()` or use
+   *  `waitForJob()`. With an API key, each finished product is saved to the
+   *  job's set as it completes. Not retried: a retry could start a second job. */
+  async submitJob(images: readonly ImageInput[], options: TagOptions = {}): Promise<SubmittedJob> {
+    const { form, query } = this.upload('submitJob', images, options);
+    return this.request<SubmittedJob>('POST', `/v1/jobs${query}`, { body: form, signal: options.signal, retry: false });
+  }
+
+  /** Status, progress, token usage, and the products finished so far. */
+  getJob(id: string, signal?: AbortSignal): Promise<Job> {
+    return this.request<Job>('GET', `/v1/jobs/${encodeURIComponent(id)}`, { signal });
+  }
+
+  /** Your 25 most recent jobs. */
+  async listJobs(signal?: AbortSignal): Promise<JobSummary[]> {
+    return (await this.request<{ jobs: JobSummary[] }>('GET', '/v1/jobs', { signal })).jobs;
+  }
+
+  /** Poll a job until it completes or fails. Resolves with the final job
+   *  either way; check `job.status`. */
+  async waitForJob(id: string, options: {
+    intervalMs?: number; timeoutMs?: number; signal?: AbortSignal;
+    onProgress?: (job: Job) => void;
+  } = {}): Promise<Job> {
+    const interval = options.intervalMs ?? 2000;
+    const deadline = Date.now() + (options.timeoutMs ?? 30 * 60_000);
+    for (;;) {
+      const job = await this.getJob(id, options.signal);
+      options.onProgress?.(job);
+      if (job.status === 'completed' || job.status === 'failed' || job.status === 'canceled') return job;
+      if (Date.now() + interval > deadline) {
+        throw new ConnectionError(`Job ${id} was still ${job.status} when waitForJob timed out.`);
+      }
+      await sleep(interval);
+    }
+  }
+
+  /** The built-in taxonomy: every attribute, its values, and which garment
+   *  categories it applies to. */
+  taxonomy(signal?: AbortSignal): Promise<Taxonomy> {
+    return this.request<Taxonomy>('GET', '/v1/taxonomy', { signal });
+  }
+
+  /** Replace the account's field set (send every field you want to keep)
+   *  and, optionally, the system instructions. `prompt: null` restores the
+   *  default instructions. */
+  updateSchema(fields: readonly FieldDef[], prompt: string | null = null, signal?: AbortSignal): Promise<SavedSchema> {
+    return this.request<SavedSchema>('PUT', '/v1/schema', { json: { fields, prompt }, signal });
+  }
+
+  /** Restore the default fields and instructions. */
+  resetSchema(signal?: AbortSignal): Promise<SavedSchema> {
+    return this.request<SavedSchema>('POST', '/v1/schema/reset', { signal });
+  }
+
+  private upload(method: string, images: readonly ImageInput[], options: TagOptions) {
     if (images.length === 0) {
-      throw new TypeError('Pass at least one image to tag().');
+      throw new TypeError(`Pass at least one image to ${method}().`);
     }
 
     const form = new FormData();
@@ -77,12 +144,10 @@ export class Hanger {
     const query = new URLSearchParams();
     if (options.provider) query.set('provider', options.provider);
     if (options.model) query.set('model', options.model);
-
-    return this.request<TagResponse>(
-      'POST',
-      `/v1/tag${query.size ? `?${query}` : ''}`,
-      { body: form, signal: options.signal },
-    );
+    if (options.setId) query.set('set_id', options.setId);
+    if (options.setName) query.set('set_name', options.setName);
+    if (options.save === false) query.set('save', 'false');
+    return { form, query: query.size ? `?${query}` : '' };
   }
 
   /** Service status, the active model, and which providers are usable. */
@@ -95,16 +160,88 @@ export class Hanger {
     return this.request<Schema>('GET', '/v1/schema', { signal });
   }
 
+  /** Saved result sets, most recently updated first. */
+  async listSets(signal?: AbortSignal): Promise<ResultSetSummary[]> {
+    const res = await this.request<{ sets: ResultSetSummary[] }>('GET', '/v1/sets', { signal });
+    return res.sets;
+  }
+
+  /** One set with every saved product and the reviewer corrections. */
+  getSet(id: string, signal?: AbortSignal): Promise<ResultSetDetail> {
+    return this.request<ResultSetDetail>('GET', `/v1/sets/${encodeURIComponent(id)}`, { signal });
+  }
+
+  createSet(name: string, signal?: AbortSignal): Promise<ResultSet> {
+    return this.request<ResultSet>('POST', '/v1/sets', { json: { name }, signal });
+  }
+
+  renameSet(id: string, name: string, signal?: AbortSignal): Promise<ResultSet> {
+    return this.request<ResultSet>('PATCH', `/v1/sets/${encodeURIComponent(id)}`, { json: { name }, signal });
+  }
+
+  /** Deletes the set, its products, corrections and stored images. */
+  async deleteSet(id: string, signal?: AbortSignal): Promise<void> {
+    await this.request<null>('DELETE', `/v1/sets/${encodeURIComponent(id)}`, { signal });
+  }
+
+  /** Remove one product, with its images and corrections, from a set. */
+  async deleteProduct(setId: string, productId: string, signal?: AbortSignal): Promise<void> {
+    await this.request<null>('DELETE',
+      `/v1/sets/${encodeURIComponent(setId)}/products/${encodeURIComponent(productId)}`, { signal });
+  }
+
+  /** The original bytes of an image saved in a set. */
+  getSetImage(setId: string, imageId: string, signal?: AbortSignal): Promise<SetImage> {
+    return this.request<SetImage>('GET',
+      `/v1/sets/${encodeURIComponent(setId)}/images/${encodeURIComponent(imageId)}`, { signal, binary: true });
+  }
+
+  /** Record a reviewer decision on one attribute. `value: null` records a
+   *  rejection: the value was wrong and should be cleared downstream. */
+  saveCorrection(setId: string, correction: {
+    productId: string; category: string; attribute: string;
+    value: string | null; display?: string | null;
+  }, signal?: AbortSignal): Promise<Correction> {
+    return this.request<Correction>('PUT', `/v1/sets/${encodeURIComponent(setId)}/corrections`, {
+      json: {
+        product_id: correction.productId, category: correction.category,
+        attribute: correction.attribute, value: correction.value, display: correction.display ?? null,
+      },
+      signal,
+    });
+  }
+
+  /** Undo a correction. Resolves quietly when there was none. */
+  async clearCorrection(setId: string, target: {
+    productId: string; category: string; attribute: string;
+  }, signal?: AbortSignal): Promise<void> {
+    const qs = new URLSearchParams({
+      product_id: target.productId, category: target.category, attribute: target.attribute,
+    });
+    try {
+      await this.request<null>('DELETE', `/v1/sets/${encodeURIComponent(setId)}/corrections?${qs}`, { signal });
+    } catch (err) {
+      if (err instanceof HangerError && err.status === 404) return;
+      throw err;
+    }
+  }
+
   private async request<T>(
     method: string,
     path: string,
-    init: { body?: BodyInit; signal?: AbortSignal } = {},
+    init: { body?: BodyInit; json?: unknown; signal?: AbortSignal; retry?: boolean; binary?: boolean } = {},
   ): Promise<T> {
+    const maxRetries = init.retry === false ? 0 : this.maxRetries;
     const headers: Record<string, string> = {};
     if (this.apiKey) headers.authorization = `Bearer ${this.apiKey}`;
+    let payload = init.body;
+    if (init.json !== undefined) {
+      headers['content-type'] = 'application/json';
+      payload = JSON.stringify(init.json);
+    }
 
     let lastError: unknown;
-    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
       // Our own timeout, combined with any caller-supplied signal.
       const timer = new AbortController();
       const timeoutId = setTimeout(() => timer.abort(), this.timeout);
@@ -114,17 +251,24 @@ export class Hanger {
         const response = await this.doFetch(`${this.baseUrl}${path}`, {
           method,
           headers,
-          body: init.body,
+          body: payload,
           signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
         });
 
         if (response.ok) {
+          if (response.status === 204) return null as T;
+          if (init.binary) {
+            return {
+              data: await response.arrayBuffer(),
+              contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+            } as T;
+          }
           return (await response.json()) as T;
         }
 
         // Retry only what might succeed on a second try.
         const retryable = response.status === 429 || response.status >= 500;
-        if (retryable && attempt < this.maxRetries) {
+        if (retryable && attempt < maxRetries) {
           await sleep(2 ** attempt * 500);
           continue;
         }
@@ -139,7 +283,7 @@ export class Hanger {
         if (err && typeof err === 'object' && 'status' in err) throw err;
 
         lastError = err;
-        if (attempt < this.maxRetries) {
+        if (attempt < maxRetries) {
           await sleep(2 ** attempt * 500);
           continue;
         }

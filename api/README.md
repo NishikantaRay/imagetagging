@@ -39,6 +39,14 @@ npm run dev                            # :4000
 | `POST` | `/v1/jobs` | Submit a batch (§3.2); returns `202` with a `job_id` |
 | `GET` | `/v1/jobs/:id` | Status, progress, token usage, and partial results while running |
 | `GET` | `/v1/jobs` | Recent jobs |
+| `GET`/`POST` | `/v1/sets` | Saved result sets: list, create |
+| `GET`/`PATCH`/`DELETE` | `/v1/sets/:id` | Open (products + corrections), rename, delete |
+| `GET` | `/v1/sets/:id/images/:imageId` | A saved source image |
+| `PUT`/`DELETE` | `/v1/sets/:id/corrections` | Record or undo a reviewer correction |
+
+Signed-in runs are saved to a set: pass `set_id` to append to one, `set_name`
+to name a new one, or `save=false` to skip. Full details are in
+[docs/api-reference.md](../docs/api-reference.md#saved-result-sets).
 
 ```bash
 curl -X POST http://localhost:4000/v1/tag \
@@ -85,5 +93,6 @@ operator.
 ## Limits
 
 - 8 MB per image, 24 images per request
-- Jobs are in-memory and expire after an hour — swap `JobStore` for Postgres or
-  Redis to survive a restart
+- Job status is in memory and expires after an hour, but each finished product
+  is saved to the job's set, so the results survive a restart
+- Needs Node 22.5+ for the built-in `node:sqlite`

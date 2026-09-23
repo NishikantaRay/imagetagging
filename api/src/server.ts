@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -9,7 +10,7 @@ import {
   COOKIE_NAME, authenticate, cookieOptions, findUserById, issueToken, register,
   validateCredentials, verifyToken, type User,
 } from './auth.js';
-import { jobs } from './jobs.js';
+import { jobs, type ProductResult } from './jobs.js';
 import {
   deleteKey, listKeys, masterKeyConfigured, saveKey, useKey,
 } from './keystore.js';
@@ -20,6 +21,11 @@ import {
 } from './schemaStore.js';
 import { DEFAULT_PROVIDER, PROVIDERS, getProvider, type ProviderId } from './providers/index.js';
 import { DEFAULT_PROMPT } from './providers/prompt.js';
+import {
+  clearCorrection, createSet, defaultSetName, deleteProduct, deleteSet, getSet, listSets,
+  putCorrection, readImage, readSet, renameSet, saveProduct, validateSetName,
+  type ResultSet,
+} from './sets.js';
 import {
   GARMENT_ATTRIBUTES, GARMENT_CATEGORIES, TAXONOMY, TAXONOMY_VERSION,
 } from './taxonomy.js';
@@ -140,13 +146,14 @@ function groupByStem(files: Express.Multer.File[]): ProductInput[] {
     return m && m[1] && m[1].length >= 2 ? m[1] : null;
   };
 
+  // Ids are unique across requests, because a saved set collects many runs.
+  const uid = () => randomUUID().replaceAll('-', '').slice(0, 12);
   const groups = new Map<string, InputImage[]>();
-  let n = 0;
   for (const f of files) {
     const stem = stemOf(f.originalname) ?? f.originalname.replace(/\.[a-z0-9]+$/i, '');
     const list = groups.get(stem) ?? [];
     list.push({
-      imageId: `img_${String(++n).padStart(3, '0')}`,
+      imageId: `img_${uid()}`,
       filename: f.originalname,
       buffer: f.buffer,
       mediaType: f.mimetype,
@@ -154,8 +161,8 @@ function groupByStem(files: Express.Multer.File[]): ProductInput[] {
     groups.set(stem, list);
   }
 
-  return [...groups.entries()].map(([name, images], i) => ({
-    productId: `prod_${i + 1}`, name, images,
+  return [...groups.entries()].map(([name, images]) => ({
+    productId: `prod_${uid()}`, name, images,
   }));
 }
 
@@ -178,6 +185,50 @@ function requireReady(r: Resolved, res: Response): boolean {
     },
   });
   return false;
+}
+
+/** Where a run's results are saved. Signed-in runs save by default: into
+ *  `set_id` when given, otherwise a new set named `set_name`. `save=false`
+ *  opts out. Anonymous runs are never saved. Responds and returns undefined
+ *  on a bad request. */
+interface SaveTarget { setId?: string; newName?: string }
+
+function saveTarget(req: Request, res: Response): SaveTarget | null | undefined {
+  const body = req.body as Record<string, unknown> | undefined;
+  const pick = (k: string) => {
+    const v = body?.[k] ?? req.query[k];
+    return typeof v === 'string' && v.trim() ? v.trim() : undefined;
+  };
+  const setId = pick('set_id');
+  const setName = pick('set_name');
+  if (pick('save') === 'false') return null;
+
+  if (!req.user) {
+    if (setId || setName) {
+      res.status(401).json({ error: { type: 'unauthorized', message: 'Sign in to save results to a set.' } });
+      return undefined;
+    }
+    return null;
+  }
+  if (setId) {
+    if (!getSet(req.user.id, setId)) {
+      res.status(404).json({ error: { type: 'not_found', message: `No set ${setId}` } });
+      return undefined;
+    }
+    return { setId };
+  }
+  if (setName) {
+    const invalid = validateSetName(setName);
+    if (invalid) {
+      res.status(400).json({ error: { type: 'invalid_request', message: invalid } });
+      return undefined;
+    }
+  }
+  return { newName: setName ?? defaultSetName() };
+}
+
+function openTarget(user: User, t: SaveTarget): ResultSet {
+  return t.setId ? getSet(user.id, t.setId)! : createSet(user.id, t.newName!);
 }
 
 /* ---------- meta ---------- */
@@ -444,9 +495,12 @@ app.post('/v1/tag', upload.array('images', MAX_IMAGES_PER_REQUEST),
         return;
       }
 
+      const target = saveTarget(req, res);
+      if (target === undefined) return;
+
       const started = Date.now();
       const products = groupByStem(files);
-      const results = [];
+      const results: ProductResult[] = [];
       for (const product of products) {
         results.push(await runProduct(resolved.provider, product, {
           concurrency: 4, model: resolved.model, apiKey: resolved.apiKey,
@@ -454,13 +508,24 @@ app.post('/v1/tag', upload.array('images', MAX_IMAGES_PER_REQUEST),
         }));
       }
 
-      res.json({
-        request_id: `req_${Date.now().toString(36)}`,
+      const run = {
+        request_id: `req_${randomUUID().replaceAll('-', '').slice(0, 12)}`,
         taxonomy_version: TAXONOMY_VERSION,
         provider: resolved.provider.info.id,
         model: resolved.model ?? resolved.provider.info.defaultModel,
+      };
+      // Saved only once every product is done, so a failed request leaves no half set.
+      let set: ResultSet | null = null;
+      if (target && req.user) {
+        set = openTarget(req.user, target);
+        products.forEach((p, i) => saveProduct(set!.id, results[i]!, p.images, run));
+      }
+
+      res.json({
+        ...run,
         generated_at: new Date().toISOString(),
         latency_ms: Date.now() - started,
+        set: set ? { id: set.id, name: set.name } : null,
         products: results,
       });
     } catch (err) {
@@ -480,9 +545,23 @@ app.post('/v1/jobs', upload.array('images', MAX_IMAGES_PER_REQUEST),
       return;
     }
 
+    const target = saveTarget(req, res);
+    if (target === undefined) return;
+    // Created up front so the client can open the set while the job fills it.
+    const set = target && req.user ? openTarget(req.user, target) : null;
+    const run = {
+      request_id: `req_${randomUUID().replaceAll('-', '').slice(0, 12)}`,
+      taxonomy_version: TAXONOMY_VERSION,
+      provider: resolved.provider.info.id,
+      model: resolved.model ?? resolved.provider.info.defaultModel,
+    };
+
     const products = groupByStem(files);
     const job = jobs.create(files.length, req.user?.id ?? null);
-    res.status(202).json({ job_id: job.id, status: job.status, total_images: job.total_images });
+    res.status(202).json({
+      job_id: job.id, status: job.status, total_images: job.total_images,
+      set: set ? { id: set.id, name: set.name } : null,
+    });
 
     // Run after responding — the client polls for progress.
     void (async () => {
@@ -508,6 +587,8 @@ app.post('/v1/jobs', upload.array('images', MAX_IMAGES_PER_REQUEST),
               });
             },
           });
+          // Saved per product, so finished work survives a restart or expiry.
+          if (set) saveProduct(set.id, result, product.images, run);
           const j = jobs.get(job.id);
           if (!j) return; // job expired
           jobs.update(job.id, { products: [...j.products, result] });
@@ -559,6 +640,116 @@ app.get('/v1/jobs/:id', (req, res) => {
     products: job.products,
     ...(job.error ? { error: job.error } : {}),
   });
+});
+
+/* ---------- saved result sets ---------- */
+
+app.get('/v1/sets', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  res.json({ sets: listSets(user.id) });
+});
+
+app.post('/v1/sets', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const { name } = req.body as { name?: unknown };
+  const invalid = validateSetName(name);
+  if (invalid) {
+    res.status(400).json({ error: { type: 'invalid_request', message: invalid } });
+    return;
+  }
+  res.status(201).json(createSet(user.id, name as string));
+});
+
+app.get('/v1/sets/:id', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const set = readSet(user.id, req.params.id);
+  if (!set) {
+    res.status(404).json({ error: { type: 'not_found', message: `No set ${req.params.id}` } });
+    return;
+  }
+  res.json(set);
+});
+
+app.patch('/v1/sets/:id', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const { name } = req.body as { name?: unknown };
+  const invalid = validateSetName(name);
+  if (invalid) {
+    res.status(400).json({ error: { type: 'invalid_request', message: invalid } });
+    return;
+  }
+  const set = renameSet(user.id, req.params.id, name as string);
+  if (!set) {
+    res.status(404).json({ error: { type: 'not_found', message: `No set ${req.params.id}` } });
+    return;
+  }
+  res.json(set);
+});
+
+app.delete('/v1/sets/:id', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  res.status(deleteSet(user.id, req.params.id) ? 204 : 404).end();
+});
+
+app.delete('/v1/sets/:id/products/:productId', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  res.status(deleteProduct(user.id, req.params.id, req.params.productId) ? 204 : 404).end();
+});
+
+app.get('/v1/sets/:id/images/:imageId', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const img = readImage(user.id, req.params.id, req.params.imageId);
+  if (!img) {
+    res.status(404).json({ error: { type: 'not_found', message: 'No such image in this set.' } });
+    return;
+  }
+  res.set('content-type', img.mediaType);
+  res.set('cache-control', 'private, max-age=86400, immutable');
+  res.send(img.data);
+});
+
+/** Reviewer corrections. `value: null` records a rejection. */
+app.put('/v1/sets/:id/corrections', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const c = req.body as {
+    product_id?: unknown; category?: unknown; attribute?: unknown; value?: unknown; display?: unknown;
+  };
+  const text = (v: unknown, max: number) => typeof v === 'string' && v.length > 0 && v.length <= max;
+  if (!text(c.product_id, 64) || !text(c.category, 40) || !text(c.attribute, 40)
+    || !(c.value === null || text(c.value, 400))
+    || !(c.display === null || c.display === undefined || text(c.display, 400))) {
+    res.status(400).json({ error: { type: 'invalid_request', message: 'product_id, category and attribute are required; value is text or null.' } });
+    return;
+  }
+  const saved = putCorrection(user.id, req.params.id, {
+    product_id: c.product_id as string, category: c.category as string,
+    attribute: c.attribute as string, value: c.value as string | null,
+    display: (c.display as string | null | undefined) ?? null,
+  });
+  if (!saved) {
+    res.status(404).json({ error: { type: 'not_found', message: 'No such product in this set.' } });
+    return;
+  }
+  res.json(saved);
+});
+
+app.delete('/v1/sets/:id/corrections', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const q = req.query as Record<string, string | undefined>;
+  if (!q.product_id || !q.category || !q.attribute) {
+    res.status(400).json({ error: { type: 'invalid_request', message: 'product_id, category and attribute are required.' } });
+    return;
+  }
+  res.status(clearCorrection(user.id, req.params.id, q.product_id, q.category, q.attribute) ? 204 : 404).end();
 });
 
 /* ---------- errors ---------- */

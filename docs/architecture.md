@@ -88,9 +88,9 @@ extension, on a trailing view suffix:
 | `AW24-2288_side.jpg` | `AW24-2288` | B |
 | `hero.jpg` | `hero` (no suffix, whole name) | C |
 
-Image ids (`img_001`, …) number across the whole request in upload order.
-Product ids (`prod_1`, …) number the groups in first-seen order. Neither id
-survives between requests.
+Image ids (`img_…`) and product ids (`prod_…`) are random, 12 hex characters
+each, and unique across requests, so a saved set can collect many runs.
+Products keep first-seen order.
 
 ### 4. Extract, one provider call per image
 
@@ -180,13 +180,13 @@ Worked example, `neckline` across three shots:
 
 | Image | Value | Confidence |
 |---|---|---|
-| img_001 (front) | `v_neck` | 0.90 |
-| img_002 (back) | `v_neck` | 0.80 |
-| img_003 (detail) | `scoop` | 0.85 |
+| image 1 (front) | `v_neck` | 0.90 |
+| image 2 (back) | `v_neck` | 0.80 |
+| image 3 (detail) | `scoop` | 0.85 |
 
 Weights: `v_neck` = 1.70, `scoop` = 0.85. Margin = 0.5, so there is no
 conflict. Confidence = 0.90 + min(0.06, 0.04) = **0.94** → `auto_accept`
-(neckline threshold 0.88). Evidence: `img_001`. `mergedFrom: 3`.
+(neckline threshold 0.88). Evidence: image 1. `mergedFrom: 3`.
 
 **Multi-valued fields: union**
 
@@ -238,6 +238,44 @@ an hour after creation, and
 **all jobs are lost on restart**. The `canceled` status exists in the type,
 but nothing sets it.
 
+## Saved result sets
+
+Signed-in runs are saved to a **set**, a named collection that a user can keep
+adding to ([api/src/sets.ts](../api/src/sets.ts), [api/src/db.ts](../api/src/db.ts)).
+
+```
+sets ─┬─< set_products   one row per product: the full ProductResult JSON, the run
+      │                  that made it (request_id, provider, model, taxonomy_version)
+      │                  and summary counts for fast listing
+      ├─< set_images     id, filename, media type, sha256, size → file at IMAGES_DIR/<sha256>
+      └─< corrections    (product_id, category, attribute) → value | null (rejected)
+```
+
+- Deletes cascade: set → products → images and corrections. Image files are
+  removed once no row references their hash, so a photo shared by two sets
+  survives deleting one of them.
+- The files are written before the row that points at them. A crash can leave
+  an orphan file, but never a row pointing at a missing file.
+- The schema is migrated on startup through `PRAGMA user_version`. To change
+  it, append to `MIGRATIONS` in `db.ts`; never edit an existing entry.
+- This uses Node's built-in `node:sqlite`, so it needs Node **22.5+** and has
+  no native dependency. Node prints an `ExperimentalWarning` at startup.
+
+## Sample content (outside the API)
+
+Titles, copy, SEO fields, FAQs, alt text, shot details, translations, channel
+titles, PIM mapping and smart fields are **not** produced by the API. A
+deterministic template generator builds them from a product's merged tags,
+applying reviewer corrections and the configurable content rules:
+
+- in the console: [web/src/lib/enrich.ts](../web/src/lib/enrich.ts), with the
+  readiness score in [web/src/lib/readiness.ts](../web/src/lib/readiness.ts)
+- in the SDK: [sdk/src/content.ts](../sdk/src/content.ts) (`generateContent()`)
+
+No model is involved and nothing is sent anywhere. Moving this server-side
+(for example as a model-backed `/v1/content` endpoint) would let edits and
+approvals be saved with a set.
+
 ## Persistence
 
 All state is JSON on local disk, written synchronously with mode `0600`. Each
@@ -249,8 +287,10 @@ read reloads the whole file.
 | `.data/api-keys.json` | `API_KEYS_PATH` | SDK keys: SHA-256 hash, 8-char hint, `last_used_at` |
 | `.data/keys.json` | `KEYSTORE_PATH` | Provider BYOK keys, AES-256-GCM (`iv`, `tag`, `ciphertext`) |
 | `.data/schemas.json` | `SCHEMA_PATH` | Per-user fields and custom prompt |
+| `.data/hanger.db` | `DB_PATH` | SQLite (WAL): saved result sets, products, image metadata, corrections |
+| `.data/images/<sha256>` | `IMAGES_DIR` | Image bytes for saved sets, stored once per unique content |
 
-There is no locking, so concurrent writers can lose updates. This storage is
+The JSON files have no locking, so concurrent writers can lose updates. This storage is
 fine for a single-process prototype and should be replaced before multi-instance
 deployment. See [known-issues.md](known-issues.md).
 

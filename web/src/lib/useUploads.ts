@@ -101,10 +101,36 @@ export function useUploads() {
     setNotice(null);
   }, []);
 
+  /** Replace everything with a saved set's images, keeping their server ids.
+   *  Not capped: a saved set can hold more than one upload's worth. */
+  const load = useCallback(async (entries: ReadonlyArray<{ id: string; file: File }>) => {
+    urls.current.forEach((u) => URL.revokeObjectURL(u));
+    urls.current.clear();
+    elements.current.clear();
+
+    const list: UploadItem[] = [];
+    for (const { id, file } of entries) {
+      const url = URL.createObjectURL(file);
+      try {
+        const el = await loadImage(url);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        list.push({ id, file, hash: hashBytes(bytes), url, width: el.naturalWidth, height: el.naturalHeight });
+        urls.current.add(url);
+        elements.current.set(url, el);
+      } catch {
+        URL.revokeObjectURL(url);
+      }
+    }
+    countRef.current = list.length;
+    setItems(list);
+    setNotice(null);
+    return list;
+  }, []);
+
   const elementFor = useCallback(
     (item: UploadItem) => elements.current.get(item.url) ?? null, []);
 
-  return { items, notice, addFiles, remove, clear, elementFor };
+  return { items, notice, addFiles, remove, clear, load, elementFor };
 }
 
 /** Ids encode position, so they stay stable-looking after a removal. */

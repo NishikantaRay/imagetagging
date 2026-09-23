@@ -1,7 +1,20 @@
 # SDK reference — `@hanger/sdk`
 
 Source: [sdk/src/](../sdk/src/). This page is the full reference. For a short
-tour, see [sdk/README.md](../sdk/README.md).
+tour, see [sdk/README.md](../sdk/README.md). Version **0.2.0**; changes are
+listed in [sdk/CHANGELOG.md](../sdk/CHANGELOG.md).
+
+## All methods at a glance
+
+| Area | Methods |
+|---|---|
+| Tagging | `tag()` |
+| Batch jobs | `submitJob()`, `getJob()`, `listJobs()`, `waitForJob()` |
+| Saved sets | `listSets()`, `getSet()`, `createSet()`, `renameSet()`, `deleteSet()`, `deleteProduct()`, `getSetImage()` |
+| Review | `saveCorrection()`, `clearCorrection()` |
+| Fields | `getSchema()`, `updateSchema()`, `resetSchema()`, `taxonomy()` |
+| Service | `health()` |
+| Local helpers (no network) | `toRows()`, `needsReview()`, `collectAttributes()`, `generateContent()`, `defaultContentSettings()` |
 
 - ESM only (`"type": "module"`), with no runtime dependencies.
 - Needs global `fetch`, `FormData` and `Blob`: Node 18+, Deno, Bun or modern
@@ -47,9 +60,16 @@ interface ImageInput {
 interface TagOptions {
   provider?: 'anthropic' | 'openai' | 'gemini' | 'mock';
   model?: string;
+  setId?: string;    // append to this saved set
+  setName?: string;  // name for a new set (ignored with setId)
+  save?: boolean;    // false = don't save
   signal?: AbortSignal;
 }
 ```
+
+With an `apiKey`, results are **saved by default** to a new set, which
+`res.set` identifies. Pass `setId` to keep adding to one set across calls, or
+`save: false` for throwaway runs.
 
 Content types guessed from the extension: `jpg`/`jpeg` → `image/jpeg`, `png`,
 `webp`, `gif`. Anything else is sent as `application/octet-stream`, which the
@@ -72,13 +92,97 @@ for (let i = 0; i < all.length; i += 24) {
 
 Keep all the images of one SKU in the same chunk, or they will not merge.
 
+### Saved sets
+
+| Method | Returns |
+|---|---|
+| `listSets()` | `ResultSetSummary[]`: name, counts, auto-accept summary; newest first |
+| `getSet(id)` | `ResultSetDetail`: every saved product (with its provider, model and taxonomy version) and the reviewer corrections |
+| `createSet(name)` | `ResultSet`: an empty set to fill with `tag(…, { setId })` |
+| `renameSet(id, name)` | `ResultSet` |
+| `deleteSet(id)` | `void`. Also removes the set's stored images |
+| `deleteProduct(setId, productId)` | `void`. Removes one product with its images and corrections |
+| `getSetImage(setId, imageId)` | `{ data: ArrayBuffer, contentType }`: the original photo |
+
+A backfill spread over many calls, collected in one set:
+
+```ts
+const set = await hanger.createSet('AW24 backfill');
+for (const chunk of chunksBySku(images, 24)) {
+  await hanger.tag(chunk, { setId: set.id });
+}
+const saved = await hanger.getSet(set.id);
+const rejected = saved.corrections.filter((c) => c.value === null);
+```
+
+Save a saved photo to disk:
+
+```ts
+import { writeFile } from 'node:fs/promises';
+const { data } = await hanger.getSetImage(set.id, product.images[0].image_id);
+await writeFile(product.images[0].filename, Buffer.from(data));
+```
+
+### Batch jobs
+
+For long runs that shouldn't hold a request open. With an API key, every
+product is saved to the job's set **as soon as it finishes**, so the work
+survives even if the job record expires (1 hour).
+
+| Method | Returns |
+|---|---|
+| `submitJob(images, options?)` | `{ job_id, status, total_images, set }`. Same options as `tag()`. **Not retried**, so a network blip can't start two jobs |
+| `getJob(id)` | `Job`: `status`, `progress { processed, total, failed, pct }`, token `usage`, and the `products` finished so far |
+| `listJobs()` | Your 25 most recent jobs |
+| `waitForJob(id, { intervalMs = 2000, timeoutMs = 30 min, onProgress, signal })` | The final `Job` once it is `completed` or `failed`; check `status`. Throws `ConnectionError` on timeout |
+
+```ts
+const job = await hanger.submitJob(images, { setName: 'AW24 nightly' });
+const done = await hanger.waitForJob(job.job_id, {
+  onProgress: (j) => console.log(`${j.progress.pct}%`),
+});
+if (done.status === 'failed') throw new Error(done.error);
+```
+
+### Review corrections
+
+Record what a person decided, on a saved set. `value: null` means **rejected**:
+the value was wrong and should be cleared downstream.
+
+```ts
+await hanger.saveCorrection(set.id, {
+  productId: p.product_id, category: 'dress', attribute: 'neckline',
+  value: 'scoop', display: 'Scoop',
+});
+await hanger.clearCorrection(set.id, { productId: p.product_id, category: 'dress', attribute: 'neckline' });
+```
+
+`clearCorrection()` resolves quietly if there was nothing to clear.
+
 ### `health(signal?) → Promise<Health>`
 
 `GET /health`. Use it to see which providers are `ready` for the key's account.
 
-### `getSchema(signal?) → Promise<Schema>`
+### Fields and taxonomy
 
-`GET /v1/schema`. Returns the account's active fields and prompt. Needs an API key.
+| Method | Returns |
+|---|---|
+| `getSchema()` | The account's fields and prompt, plus `default_prompt` and the garment `categories` |
+| `updateSchema(fields, prompt?)` | `{ fields, prompt, updated_at }`. **Replaces** the whole field list; send every field you want to keep. `prompt: null` (the default) restores the default instructions |
+| `resetSchema()` | Back to the built-in fields and prompt |
+| `taxonomy()` | The built-in taxonomy: attributes, values, and which apply to each category. Works without a key |
+
+```ts
+const { fields } = await hanger.getSchema();
+await hanger.updateSchema([
+  ...fields,
+  { id: 'season', label: 'Season', enabled: true, cardinality: 'multi', cap: 2,
+    values: ['spring', 'summer', 'autumn', 'winter'], categories: [], custom: true },
+]);
+```
+
+The field rules (id format, 2–60 values, and so on) are in
+[taxonomy-and-fields.md](taxonomy-and-fields.md#validation-rules).
 
 ## Response types
 
@@ -128,6 +232,55 @@ for (const p of res.products)
     if (img.error) log.warn(`${img.filename}: ${img.error}`);
 ```
 
+### Sample content: `generateContent(product, options?)`
+
+The same generator as the console's content tabs, running locally in your
+process with **no network call and no model**. It turns a tagged product into:
+- title, description and key features
+- SEO fields: meta title and description, slug, keywords
+- site-search tags and FAQs with JSON-LD
+- alt text and shot details per image
+- translations and per-channel titles
+- PIM mapping rows and smart fields
+
+The output is **sample text built from templates**. It is deterministic,
+follows corrections, and skips abstained tags. Treat it as a first draft, not
+model output.
+
+```ts
+import { generateContent, defaultContentSettings } from '@hanger/sdk';
+
+const saved = await hanger.getSet(setId);
+for (const product of saved.products) {
+  const c = generateContent(product, {
+    corrections: saved.corrections,               // reviewer fixes flow into the text
+    settings: {
+      brand: 'Acme', tone: 'premium',
+      titleOrder: ['brand', 'color', 'pattern', 'length', 'noun'],
+      languages: ['de', 'fr'],
+      channels: { ...defaultContentSettings().channels, amazon: { enabled: false, titleLimit: 200 } },
+      pimFields: { ...defaultContentSettings().pimFields, color: 'Farbe' },
+    },
+  });
+  console.log(c.title, c.seo.slug, c.channels.map((ch) => ch.title));
+}
+```
+
+| Setting | Default | Effect |
+|---|---|---|
+| `brand`, `tone` | `'Hanger Studio'`, `'neutral'` | Brand in titles; `neutral`, `premium` or `playful` copy |
+| `titleOrder` | brand, color, pattern, fit, length, material, noun | Title words in order. Tokens: `brand color pattern fit length material sleeve neckline noun` |
+| `metaSuffix` | `' \| {brand}'` | Meta title ending |
+| `cta` | `'Free returns.'` | Meta description closing line |
+| `slugIncludesSku` | `true` | Append the SKU to the slug |
+| `languages` | `['fr','de','es','it']` | Translations to produce (small built-in word list) |
+| `channels` | all on; Shopify 70, Amazon 200, Zalando 80, Google 150 | Which channel titles to produce, and each one's length limit |
+| `pimFields` | e.g. `color → colour_family` | PIM field name per attribute |
+
+These are the same rules as the console's **Configure** panel. To reuse a
+console configuration, copy it from the browser's `localStorage` key
+`ce-content-rules`.
+
 ## Errors
 
 ```
@@ -154,7 +307,7 @@ the server's env provider key when the server has accounts enabled.
 - If **your** `signal` aborts, the SDK rethrows the abort error without retrying.
 
 > `tag()` is not idempotent server-side. A retried 5xx can bill the model
-> calls a second time.
+> calls a second time. `submitJob()` is never retried for the same reason.
 
 ## Examples
 
@@ -175,6 +328,6 @@ const res = await hanger.tag(images, { provider: 'anthropic', model: 'claude-son
 **Deterministic tests with the mock:**
 
 ```ts
-const res = await hanger.tag(images, { provider: 'mock' });
+const res = await hanger.tag(images, { provider: 'mock', save: false });
 // Same bytes in → same attributes out, at zero cost.
 ```

@@ -62,8 +62,8 @@ Do not present Demo-mode values (other than colour) as model output.
    the console shows "rejected the API key".
 3. **Review.** A product grid, then a gallery with bounding boxes
    (`ImageCanvas`) and the attribute list (`AttributeList`, `EditableChip`).
-   Reviewers can correct or reject each value. Corrections are held in memory
-   per run, keyed `${garmentId}:${attribute}`.
+   Reviewers can correct or reject each value. Corrections are keyed
+   `${garmentId}:${attribute}` and, on saved runs, persisted to the set.
 4. **Export.** CSV or JSON via [exportResults.ts](../web/src/lib/exportResults.ts),
    with corrections folded in:
 
@@ -78,6 +78,108 @@ Do not present Demo-mode values (other than colour) as model output.
 
    Rejected values are exported with an **empty** value instead of being
    dropped, so a PIM import clears the stale field.
+
+## Content studio (sample data)
+
+Every run, in Demo or Real AI mode, gets a set of content features. The
+content is **sample output**, generated in the browser by
+[lib/enrich.ts](../web/src/lib/enrich.ts) from each product's tags using
+templates and a seed. It is deterministic (the same product always gets the
+same text), it follows reviewer corrections (fix a tag and the title
+changes), and it leaves out abstained tags. No model writes it, and it never
+calls the API.
+
+In the product view, tabs next to **Tags**:
+
+| Tab | What it shows |
+|---|---|
+| Copy | Product title, description and key features. Brand name and tone (neutral, premium, playful) are adjustable |
+| SEO & search | Meta title (60) and description (155) with character counters, URL slug, keywords, site-search tags (shopper vocabulary), and FAQs with `FAQPage` JSON-LD |
+| Images | Per image: shot type, presentation, background, crop, and alt text (125). Also an **image editor** that really crops, zooms and resizes in a canvas and downloads a PNG (square, crop to garment, zoom 2×; 1600/800/400 px). "White background" is only a brightness lift, not a cut-out |
+| Languages | Title and tags in French, German, Spanish and Italian, from a small word list. Words it doesn't know stay in English |
+| Channels | Titles for Shopify, Amazon, Zalando and Google Merchant Center with each channel's length limit, plus the attributes a channel needs but the product lacks |
+| PIM & fields | Tags mapped to PIM field and value codes, and **smart fields** computed by rules (season, care group, layering, dress code, filter colour) |
+
+**Every generated value is editable** on the product, with **Reset** back
+to the generated value:
+
+- Text: title, description, meta title and description, URL slug, alt text,
+  translated titles, and channel titles and descriptions
+- Lists (chips; type and press Enter or comma to add, × or Backspace to
+  remove): key features, keywords, site-search tags, translated tags
+- FAQs: edit, add or remove questions; the JSON-LD follows
+- Shot details: shot, presentation, background and crop are dropdowns
+- PIM values and smart-field values: inline inputs
+
+Edited fields show a periwinkle stripe and approved ones a green stripe.
+Edits and approvals are held in memory for the run and cleared by **Start
+over** or a new run.
+
+**Configure** (on every content tab) opens the content rules, which apply to
+all products. They are saved in the browser (`localStorage`,
+`ce-content-rules`):
+
+| Rule | Effect |
+|---|---|
+| Brand, tone | Brand name in titles; neutral, premium or playful copy |
+| Product title | Which words make the title and in what order: brand, colour, pattern, fit, length, fabric, sleeve, neckline, garment |
+| Meta title ending | Suffix, with `{brand}` replaced (default ` \| {brand}`) |
+| Meta description closing line | Default `Free returns.` |
+| Slug ends with SKU | On by default |
+| Languages | Which of French, German, Spanish, Italian to generate |
+| Channels | Which channels to generate, and each one's title length limit |
+| PIM field names | Target field name per tag, e.g. `color` → `Farbe` |
+
+A product's own edits always win over the rules. Readiness counts only the
+languages and channels that are switched on.
+
+- **Catalog health** (above the product grid) shows KPIs (tags filled,
+  auto-accepted, needs a person, content approved, estimated time saved at 6
+  min per product) and a *gap fill* chart. The chart's "supplier feed" bars
+  are **seeded sample numbers**, not measurements.
+- **Integrations** (header) lists sample connectors (Shopify, WooCommerce,
+  Adobe Commerce, Akeneo, Salsify, inriver, Bynder, Algolia, Google Merchant
+  Center, S3). Connect and Sync are simulated: nothing is sent anywhere. The
+  connected state is kept in `localStorage` (`ce-integrations`).
+- **The sample catalog opens automatically.** The first time `/app` loads in
+  Demo mode with nothing on screen, it loads seven bundled photos (two SKUs,
+  an on-model shot, and a size chart that gets gated) and tags them, so the
+  console opens in a working state. A banner says it's the sample, with
+  **Upload your own photos**. Sample runs are never saved to a set. **Or try
+  the sample catalog** on the upload screen loads it again.
+- **Ready to publish.** Each product gets a 0–100 readiness score
+  ([lib/readiness.ts](../web/src/lib/readiness.ts)): settled tags weigh 40%,
+  copy and SEO 15% each, alt text 12%, and languages, channels and PIM 6% each.
+  It's shown in the product header (with a checklist that jumps to each tab),
+  as badges on the tabs (`3 to review`, `2/3`, ✓) and on every grid card. The
+  grid filters by **All / Needs attention / Ready** and sorts least-ready
+  first by default.
+- **Navigation.** The header splits navigation (Workspace, Saved sets,
+  Integrations) from utilities (mode, Fields, Keys, account, theme). Product
+  photos stay pinned on wide screens while the tabs scroll.
+- **Export → content** downloads a JSON file with every product's generated
+  content, your edits applied, the list of approved fields, and
+  `"sample": true`.
+
+## Saved sets
+
+Signed-in users' results are saved on the server
+([SetsPanel.tsx](../web/src/components/SetsPanel.tsx)). Signed-out Demo runs
+happen in the browser and are never saved.
+
+- **Save to.** Above the Tag button, choose **New set** (optionally named;
+  the default name is `Run <date time>`) or any existing set.
+- **Sets** (header button) lists every set with product and image counts and
+  its auto-accept rate. From there you can open, rename or delete a set.
+- **Opening a set** downloads its images and loads them under their server
+  ids (`useUploads.load`, with no 24-image cap), then shows the products and
+  restores the corrections.
+- **Corrections** on a saved run are written to the server as they happen
+  (`PUT`/`DELETE /v1/sets/:id/corrections`), so review can stop and pick up
+  later.
+- **Add images** (on a saved run) returns to intake with the current set
+  preselected, so the next upload is appended to it.
+- **Start over** clears the screen and resets the target to a new set.
 
 ## Accounts, keys and fields
 
@@ -106,6 +208,10 @@ web/src/
 │  ├─ DemoPanel.tsx      console shell, run orchestration, intake, results
 │  ├─ ProductGrid / ProductGallery / ImageCanvas / AttributeList / EditableChip
 │  ├─ AuthPanel / SetupFlow / SettingsDialog / SdkKeys / FieldEditor
+│  ├─ SetsPanel.tsx      saved sets list + "Save to" picker
+│  ├─ ContentStudio.tsx  Copy / SEO / Images / Languages / Channels / PIM tabs
+│  ├─ ImageEditor.tsx    canvas crop, zoom and resize with PNG download
+│  ├─ CatalogDashboard.tsx, IntegrationsPanel.tsx
 │  ├─ HeroAnimation, EntryCards, graphics/Diagrams   (landing page)
 │  └─ ThemeProvider, ThemeToggle, Logo, primitives
 └─ lib/
@@ -113,6 +219,7 @@ web/src/
    ├─ types.ts           UI domain types
    ├─ taxonomy.ts, defaultFields.ts, garments.ts, fieldTemplates.ts
    ├─ extract.ts, detect.ts, color.ts, product.ts, grouping.ts   (Demo engine)
+   ├─ enrich.ts          sample content generator (titles, SEO, alt text, FAQs, i18n, channels, PIM)
    ├─ exportResults.ts, localSchema.ts, useUploads.ts, useMode.ts, hues.ts
 ```
 

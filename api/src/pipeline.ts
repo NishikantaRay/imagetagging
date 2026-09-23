@@ -54,7 +54,8 @@ export async function runProduct(
       record.extraction = await provider.extract({
         buffer: img.buffer, mediaType: img.mediaType,
         model: opts.model, apiKey: opts.apiKey,
-        productSeed: product.productId + product.name,
+        // Seeded by name, not id: ids are random, and the mock must stay deterministic.
+        productSeed: product.name,
         fields: opts.fields, prompt: opts.prompt,
       });
       opts.onImageDone?.(false, record.extraction.usage);

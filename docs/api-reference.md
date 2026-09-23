@@ -285,6 +285,18 @@ Synchronous: the request blocks until every image has been extracted.
 |---|---|---|
 | `images` | file (repeat the field) | yes, 1–24 files, ≤ 8 MB each |
 | `provider`, `model` | text | no |
+| `set_id` | text | no. Append the results to this saved set (signed in only; `404` if it isn't yours) |
+| `set_name` | text | no. Name for a new set (1–120 chars). Ignored when `set_id` is given |
+| `save` | text | no. `false` skips saving |
+
+These can also go in the query string.
+
+**Saving.** A **signed-in** run (session or API key) is saved by default: into
+`set_id` if given, otherwise into a new set named `set_name`, or
+`Run YYYY-MM-DD HH:MM` if no name is given. Anonymous runs are never saved.
+Sending `set_id` or `set_name` without signing in returns `401`. A sync run is
+saved only after every product finishes, so a failed request leaves nothing
+behind. See [Saved result sets](#saved-result-sets).
 
 Accepted media types depend on the provider. JPEG, PNG, WebP and GIF are safe
 everywhere. The API passes the uploaded MIME type through unchanged.
@@ -300,40 +312,41 @@ curl -X POST 'http://localhost:4000/v1/tag?provider=anthropic' \
 
 ```json
 {
-  "request_id": "req_m1x2y3",
+  "request_id": "req_5c1d2e3f4a5b",
   "taxonomy_version": "apparel-v1.4.2",
   "provider": "anthropic",
   "model": "claude-opus-5",
   "generated_at": "2026-09-23T10:00:00.000Z",
   "latency_ms": 5412,
+  "set": { "id": "set_9d8c7b6a5f4e", "name": "AW24 dresses" },
   "products": [
     {
-      "product_id": "prod_1",
+      "product_id": "prod_7f3a91c2d4e5",
       "name": "AW24-1042",
       "images": [
-        { "image_id": "img_001", "filename": "AW24-1042_front.jpg", "usable": true, "quality_flags": [] },
-        { "image_id": "img_002", "filename": "AW24-1042_back.jpg",  "usable": true, "quality_flags": [] }
+        { "image_id": "img_a1b2c3d4e5f6", "filename": "AW24-1042_front.jpg", "usable": true, "quality_flags": [] },
+        { "image_id": "img_0f9e8d7c6b5a", "filename": "AW24-1042_back.jpg",  "usable": true, "quality_flags": [] }
       ],
       "garments": [
         {
           "category": "shirt",
           "label": "Shirt",
-          "detectedIn": ["img_001", "img_002"],
+          "detectedIn": ["img_a1b2c3d4e5f6", "img_0f9e8d7c6b5a"],
           "regionConfidence": 0.93,
           "boxes": {
-            "img_001": { "x": 0.21, "y": 0.10, "w": 0.55, "h": 0.42 },
-            "img_002": { "x": 0.20, "y": 0.12, "w": 0.56, "h": 0.40 }
+            "img_a1b2c3d4e5f6": { "x": 0.21, "y": 0.10, "w": 0.55, "h": 0.42 },
+            "img_0f9e8d7c6b5a": { "x": 0.20, "y": 0.12, "w": 0.56, "h": 0.40 }
           },
           "attributes": [
             {
               "attribute": "neckline", "value": "v_neck", "display": "V-Neck",
               "confidence": 0.93, "status": "auto_accept", "source": "vlm",
-              "evidenceImageId": "img_001", "mergedFrom": 2, "conflict": null
+              "evidenceImageId": "img_a1b2c3d4e5f6", "mergedFrom": 2, "conflict": null
             },
             {
               "attribute": "detailing", "values": ["pockets", "embroidery"], "display": "Pockets, Embroidery",
               "confidence": 0.71, "status": "needs_review", "source": "vlm",
-              "evidenceImageId": "img_002", "mergedFrom": 2, "conflict": null
+              "evidenceImageId": "img_0f9e8d7c6b5a", "mergedFrom": 2, "conflict": null
             }
           ]
         }
@@ -349,6 +362,9 @@ curl -X POST 'http://localhost:4000/v1/tag?provider=anthropic' \
 
 Field notes:
 
+- Ids are random and unique across requests: `req_…`, `prod_…`, `img_…`
+  (12 hex characters each). This lets one saved set collect many runs.
+- `set` is the set the results were saved to, or `null`.
 - Single-valued attributes have `value`. Multi-valued ones have `values`, a
   **`string[]` of ids**, with `display` joined by `", "`.
 - `conflict`: `{ "with": "Scoop", "margin": 0.08 }` when two values nearly
@@ -369,10 +385,14 @@ an anonymous call that would use an env key · `503 missing_credentials` ·
 Same input as `/v1/tag`. Returns right away:
 
 ```json
-202 { "job_id": "job_1a2b3c4d5e6f", "status": "queued", "total_images": 3 }
+202 { "job_id": "job_1a2b3c4d5e6f", "status": "queued", "total_images": 3,
+      "set": { "id": "set_9d8c7b6a5f4e", "name": "Run 2026-09-23 11:09" } }
 ```
 
-Jobs run with concurrency 2 per product. Each job belongs to its creator (a
+The same saving rules as `/v1/tag` apply, except that the set is created up
+front and each product is saved **as soon as it finishes**. Finished work
+therefore survives a restart, even though the job record itself (status,
+progress) is in memory. Jobs run with concurrency 2 per product. Each job belongs to its creator (a
 user id, or anonymous).
 
 ### `GET /v1/jobs/:id` · public
@@ -410,6 +430,87 @@ when `MASTER_KEY` is unset; otherwise they get an empty list.
 ```
 
 ---
+
+## Saved result sets
+
+A set is a named, persistent collection of tagged products. It stores their
+source images and the reviewer corrections. Sets live in SQLite
+(`DB_PATH`) and the images in `IMAGES_DIR`. Every route is **user**-level and
+owner-scoped: another user's set returns `404`.
+
+### `GET /v1/sets` · user
+
+Most recently updated first.
+
+```json
+{ "sets": [{
+  "id": "set_9d8c7b6a5f4e", "name": "AW24 dresses",
+  "created_at": "…", "updated_at": "…",
+  "product_count": 12, "image_count": 31,
+  "summary": { "attributes": 214, "auto_accept": 131, "needs_review": 70, "abstain": 13, "coverage_pct": 61 }
+}] }
+```
+
+### `POST /v1/sets` · user
+
+`{ "name": "AW24 dresses" }` → `201 { id, name, created_at, updated_at }`.
+Creates an empty set you can then fill with `set_id`.
+
+### `GET /v1/sets/:id` · user
+
+```json
+{
+  "id": "set_…", "name": "AW24 dresses", "created_at": "…", "updated_at": "…",
+  "products": [ /* ProductResult, plus request_id, provider, model, taxonomy_version, created_at */ ],
+  "corrections": [
+    { "product_id": "prod_…", "category": "dress", "attribute": "neckline",
+      "value": "v_neck", "display": "V-Neck", "updated_at": "…" },
+    { "product_id": "prod_…", "category": "dress", "attribute": "pattern",
+      "value": null, "display": null, "updated_at": "…" }
+  ]
+}
+```
+
+Products come back in the order they were saved. Each keeps the provider,
+model and taxonomy version that produced it, so a set can mix runs.
+A correction with `value: null` is a **rejection**: the value was wrong and
+should be cleared downstream.
+
+### `PATCH /v1/sets/:id` · user
+
+`{ "name": "…" }` → the updated set.
+
+### `DELETE /v1/sets/:id` · user
+
+`204`. Removes the set, its products and corrections, and every image file no
+other set still uses.
+
+### `DELETE /v1/sets/:id/products/:productId` · user
+
+`204`. Removes one product with its images and corrections.
+
+### `GET /v1/sets/:id/images/:imageId` · user
+
+The original image bytes with their `content-type`, sent with
+`cache-control: private, max-age=86400, immutable`.
+
+### `PUT /v1/sets/:id/corrections` · user
+
+Records or replaces one reviewer decision:
+
+```json
+{ "product_id": "prod_…", "category": "dress", "attribute": "neckline",
+  "value": "scoop", "display": "Scoop" }
+```
+
+`value: null` records a rejection. The request returns the stored correction,
+`400` for missing fields, and `404` if the product isn't in the set. Values are
+not checked against the taxonomy, so a reviewer can record a value the field
+doesn't offer.
+
+### `DELETE /v1/sets/:id/corrections?product_id=…&category=…&attribute=…` · user
+
+Undoes a correction. `204`, or `404` if there was none.
 
 ## Limits
 

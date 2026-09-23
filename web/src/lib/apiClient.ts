@@ -162,8 +162,12 @@ interface WireProduct {
 interface WireResponse {
   request_id: string;
   latency_ms: number;
+  set: SetRef | null;
   products: WireProduct[];
 }
+
+/** A saved result set, as a run refers to it. */
+export interface SetRef { id: string; name: string }
 
 export interface ApiRun {
   products: Product[];
@@ -173,13 +177,18 @@ export interface ApiRun {
   /** Per-image failures, e.g. a rejected API key. The run still succeeds at the
    *  HTTP level, so these must be surfaced or a failed run looks like an empty one. */
   imageErrors: Array<{ filename: string; message: string }>;
+  /** Where the results were saved; null for unsaved runs. */
+  set: SetRef | null;
 }
+
+/** Where a signed-in run is saved: a new named set, or an existing one. */
+export type SaveTo = { kind: 'new'; name: string } | { kind: 'existing'; id: string } | { kind: 'none' };
 
 /** Send every uploaded image to the service and adapt the response into the
  *  shapes the UI already renders. */
 export async function tagImages(
   items: readonly UploadItem[],
-  opts: { provider?: string; model?: string } = {},
+  opts: { provider?: string; model?: string; saveTo?: SaveTo } = {},
 ): Promise<ApiRun> {
   const form = new FormData();
   // The server groups by filename stem, so send the real names.
@@ -188,6 +197,9 @@ export async function tagImages(
   const params = new URLSearchParams();
   if (opts.provider) params.set('provider', opts.provider);
   if (opts.model) params.set('model', opts.model);
+  if (opts.saveTo?.kind === 'existing') params.set('set_id', opts.saveTo.id);
+  if (opts.saveTo?.kind === 'new' && opts.saveTo.name.trim()) params.set('set_name', opts.saveTo.name.trim());
+  if (opts.saveTo?.kind === 'none') params.set('save', 'false');
   const qs = params.toString();
 
   const res = await fetch(`${API_BASE}/v1/tag${qs ? `?${qs}` : ''}`, {
@@ -208,15 +220,26 @@ export async function tagImages(
       if (local) idMap.set(img.image_id, local.id);
     }
   }
-  const localId = (serverId: string) => idMap.get(serverId) ?? serverId;
+  return {
+    ...adaptProducts(body.products, items, (serverId) => idMap.get(serverId) ?? serverId, body.latency_ms),
+    set: body.set ?? null,
+  };
+}
 
+/** Adapt server products into the shapes the UI renders. `localId` maps a
+ *  server image id onto the id of the UploadItem showing that image. */
+function adaptProducts(
+  wire: readonly WireProduct[], items: readonly UploadItem[],
+  localId: (serverId: string) => string, latencyMs: number,
+): Omit<ApiRun, 'set'> {
+  const byId = new Map(items.map((i) => [i.id, i]));
   const perImage: ImageResult[] = [];
   const detections: Detection[] = [];
   const products: Product[] = [];
 
-  for (const p of body.products) {
+  for (const p of wire) {
     for (const img of p.images) {
-      const local = byName.get(img.filename);
+      const local = byId.get(localId(img.image_id));
       perImage.push({
         imageId: localId(img.image_id),
         filename: img.filename,
@@ -271,15 +294,15 @@ export async function tagImages(
         coveragePct: p.summary.coverage_pct,
         imagesSubmitted: p.summary.images_submitted,
         imagesGated: p.summary.images_gated,
-        latencyMs: body.latency_ms,
+        latencyMs,
       },
     });
   }
 
-  const imageErrors = body.products.flatMap((p) =>
+  const imageErrors = wire.flatMap((p) =>
     p.images.filter((i) => i.error).map((i) => ({ filename: i.filename, message: i.error! })));
 
-  return { products, perImage, detections, latencyMs: body.latency_ms, imageErrors };
+  return { products, perImage, detections, latencyMs, imageErrors };
 }
 
 function toAggregated(a: WireAttribute): AggregatedAttribute {
@@ -416,4 +439,107 @@ export async function createApiKey(
 
 export async function revokeApiKey(id: string): Promise<void> {
   await fetch(`${API_BASE}/v1/api-keys/${id}`, { method: 'DELETE', credentials: 'include' });
+}
+
+/* ---------- saved result sets ---------- */
+
+export interface SetListing {
+  id: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+  product_count: number;
+  image_count: number;
+  summary: { attributes: number; auto_accept: number; needs_review: number; abstain: number; coverage_pct: number };
+}
+
+export interface ServerCorrection {
+  product_id: string;
+  category: string;
+  attribute: string;
+  value: string | null;
+  display: string | null;
+}
+
+async function jsonOrError<T>(res: Response, fallback: string): Promise<T> {
+  const body = await res.json().catch(() => null) as (T & { error?: { message?: string } }) | null;
+  if (!res.ok || !body) throw new Error(body?.error?.message ?? fallback);
+  return body;
+}
+
+export async function listSets(): Promise<SetListing[]> {
+  const res = await fetch(`${API_BASE}/v1/sets`, { credentials: 'include', cache: 'no-store' });
+  return (await jsonOrError<{ sets: SetListing[] }>(res, 'Could not load your sets.')).sets;
+}
+
+export async function renameSet(id: string, name: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/v1/sets/${id}`, {
+    method: 'PATCH', credentials: 'include',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  await jsonOrError(res, 'Could not rename that set.');
+}
+
+export async function deleteSet(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/v1/sets/${id}`, { method: 'DELETE', credentials: 'include' });
+  if (!res.ok) throw new Error('Could not delete that set.');
+}
+
+export interface OpenedSet {
+  set: SetRef;
+  run: Omit<ApiRun, 'set'>;
+  /** The images as local files, keyed by their server image id. */
+  files: Array<{ id: string; file: File }>;
+  corrections: ServerCorrection[];
+}
+
+/** Load a saved set: its results, its images (as Files the console can
+ *  decode like fresh uploads), and the reviewer corrections. */
+export async function openSet(
+  id: string, decode: (files: Array<{ id: string; file: File }>) => Promise<UploadItem[]>,
+): Promise<OpenedSet> {
+  const res = await fetch(`${API_BASE}/v1/sets/${id}`, { credentials: 'include', cache: 'no-store' });
+  const body = await jsonOrError<{
+    id: string; name: string; products: WireProduct[]; corrections: ServerCorrection[];
+  }>(res, 'Could not open that set.');
+
+  const files = await Promise.all(body.products.flatMap((p) => p.images).map(async (img) => {
+    const r = await fetch(`${API_BASE}/v1/sets/${id}/images/${img.image_id}`, { credentials: 'include' });
+    if (!r.ok) return null;
+    const blob = await r.blob();
+    return { id: img.image_id, file: new File([blob], img.filename, { type: blob.type }) };
+  }));
+  const present = files.filter((f): f is { id: string; file: File } => f !== null);
+  const items = await decode(present);
+
+  return {
+    set: { id: body.id, name: body.name },
+    // Saved image ids are already unique, so the UI uses them as-is.
+    run: adaptProducts(body.products, items, (serverId) => serverId, 0),
+    files: present,
+    corrections: body.corrections,
+  };
+}
+
+/** Persist one reviewer decision. `value: null` records a rejection; pass
+ *  `clear` to undo a correction entirely. */
+export async function saveCorrection(
+  setId: string, c: { product_id: string; category: string; attribute: string },
+  change: { value: string | null; display: string | null } | 'clear',
+): Promise<void> {
+  if (change === 'clear') {
+    const qs = new URLSearchParams(c).toString();
+    const res = await fetch(`${API_BASE}/v1/sets/${setId}/corrections?${qs}`, {
+      method: 'DELETE', credentials: 'include',
+    });
+    if (!res.ok && res.status !== 404) throw new Error('Could not undo that correction.');
+    return;
+  }
+  const res = await fetch(`${API_BASE}/v1/sets/${setId}/corrections`, {
+    method: 'PUT', credentials: 'include',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...c, ...change }),
+  });
+  await jsonOrError(res, 'Could not save that correction.');
 }

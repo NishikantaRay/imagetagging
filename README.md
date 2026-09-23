@@ -11,12 +11,25 @@ The product spec lives in [FEATURES.md](FEATURES.md). This repository is a
 working implementation of the spec's early phases: a multi-provider vision API,
 a typed SDK and a web console.
 
+## What it does
+
+| | Real (API + model) | Sample data (generated locally) |
+|---|---|---|
+| **Tagging** | Garments and taxonomy attributes per photo, merged across a product's photos, with confidence and `auto_accept` / `needs_review` / `abstain` routing | Demo mode in the console |
+| **Review** | Correct or reject any tag; corrections are saved on result sets | — |
+| **Result sets** | Named, saved collections of tagged products with their photos (SQLite) | — |
+| **Content** | — | Titles, descriptions, SEO fields and slug, keywords, search tags, FAQs with JSON-LD, alt text, shot details, 4 languages, 4 marketplace channels, PIM mapping, smart fields. Every value is editable; the rules are configurable |
+| **Workflow** | — | Ready-to-publish score per product, approvals, catalog health dashboard, image crop/zoom/resize, sample integrations |
+
+The console opens on a bundled sample catalog, so every feature can be
+tried without uploading anything or setting up a key.
+
 ## Repository layout
 
 | Path | What it is | Stack |
 |---|---|---|
 | [api/](api/) | The tagging service: auth, BYOK key storage, extraction, multi-image merge, and sync and batch endpoints | Node 18+, Express 5, TypeScript |
-| [sdk/](sdk/) | `@hanger/sdk`, a typed client for the API | TypeScript, zero runtime deps |
+| [sdk/](sdk/) | `@hanger/sdk` 0.2.0: typed client for every endpoint, batch-job polling, and the local sample-content generator | TypeScript, zero runtime deps |
 | [web/](web/) | Landing page and the tagging console at `/app` | Next.js 15, React 19, Tailwind 4 |
 | [demo/](demo/) | The original single-file prototype (static HTML + JS, fully client-side) | Vanilla JS |
 | [docs/](docs/) | Detailed documentation (start below) | — |
@@ -71,7 +84,9 @@ Package-level READMEs: [api/README.md](api/README.md), [sdk/README.md](sdk/READM
 
 ## Status
 
-This is a prototype. Persistence is JSON files under `api/.data/`, batch jobs
-are held in memory, and confidence is the model's self-report (it is not yet
-fit against a labelled set). [docs/known-issues.md](docs/known-issues.md)
+This is a prototype. Signed-in users' results are saved as named **result
+sets** in SQLite (`api/.data/hanger.db`, with images alongside it).
+Accounts and keys are still JSON files under `api/.data/`, batch job status is
+held in memory, and confidence is the model's self-report (it is not yet fit
+against a labelled set). The API needs **Node 22.5+**. [docs/known-issues.md](docs/known-issues.md)
 lists the gaps.

@@ -64,5 +64,7 @@ the API publicly:
 7. **No password reset or email verification.**
 8. **Uploaded images are sent to third-party vendors** under the operator's or
    user's account. The spec's retention and privacy controls (§4) are not
-   implemented. Images are held in memory only and never written to disk by
-   the API.
+   implemented. Anonymous and `save=false` images stay in memory only.
+   **Signed-in runs write images to `IMAGES_DIR` in plain form** (not
+   encrypted), where they stay until the user deletes the set. There is no
+   automatic retention limit yet.

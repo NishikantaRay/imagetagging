@@ -25,6 +25,8 @@ node --env-file=.env --import tsx src/server.ts      # dev, one-off
 | `API_KEYS_PATH` | `.data/api-keys.json` | SDK key hashes |
 | `KEYSTORE_PATH` | `.data/keys.json` | Encrypted provider keys |
 | `SCHEMA_PATH` | `.data/schemas.json` | Per-user fields and prompts |
+| `DB_PATH` | `.data/hanger.db` | SQLite database for saved result sets |
+| `IMAGES_DIR` | `.data/images` | Image files for saved sets, named by SHA-256 |
 | `NODE_ENV` | — | `production` marks the session cookie `Secure` (HTTPS only) |
 
 Relative paths resolve against the API's **working directory**. Files are
@@ -39,6 +41,7 @@ created on first write with mode `0600`.
 | BYOK `/v1/keys` | `503` | Works |
 | Provider keys | Env vars (open to everyone) or `x-provider-key` | Env vars for signed-in callers only, per-user stored keys, or `x-provider-key` |
 | Jobs listing | Everyone sees the anonymous jobs | Each caller sees their own |
+| Saved result sets | Not available (no accounts) | Signed-in runs are saved |
 | Fields | Defaults only | Per-user `/v1/schema` |
 
 > **Rotating `MASTER_KEY`** invalidates every session, and stored BYOK keys
@@ -83,7 +86,10 @@ There are no automated tests yet (`npm test` is a placeholder).
 - Run a **single API instance**. Jobs live in memory and the JSON stores have
   no locking, so two instances would each have their own jobs and could
   overwrite each other's files.
-- Put the `.data/` directory on a persistent volume and back it up. Treat the
+- The API needs **Node 22.5+** (for `node:sqlite`).
+- Put the `.data/` directory on a persistent volume and back it up. It holds
+  the database, image files and JSON stores. Back up the `.db`, `-wal` and
+  `-shm` files together, or use `sqlite3 hanger.db ".backup out.db"`. Treat the
   backup as sensitive: it holds password hashes and encrypted keys.
 - For a cross-site console (a different registrable domain from the API),
   `sameSite: 'lax'` cookies will **not** be sent on `fetch`. Host the console

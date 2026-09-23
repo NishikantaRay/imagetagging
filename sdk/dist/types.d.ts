@@ -72,7 +72,50 @@ export interface TagResponse {
     readonly model: string;
     readonly generated_at: string;
     readonly latency_ms: number;
+    /** The set the results were saved to; null when not saved (anonymous or `save: false`). */
+    readonly set: {
+        readonly id: string;
+        readonly name: string;
+    } | null;
     readonly products: readonly Product[];
+}
+export interface ResultSet {
+    readonly id: string;
+    readonly name: string;
+    readonly created_at: string;
+    readonly updated_at: string;
+}
+export interface ResultSetSummary extends ResultSet {
+    readonly product_count: number;
+    readonly image_count: number;
+    readonly summary: {
+        readonly attributes: number;
+        readonly auto_accept: number;
+        readonly needs_review: number;
+        readonly abstain: number;
+        readonly coverage_pct: number;
+    };
+}
+/** A product as saved in a set, with the run that produced it. */
+export interface SavedProduct extends Product {
+    readonly request_id: string;
+    readonly provider: ProviderId;
+    readonly model: string;
+    readonly taxonomy_version: string;
+    readonly created_at: string;
+}
+export interface Correction {
+    readonly product_id: string;
+    readonly category: GarmentCategory;
+    readonly attribute: string;
+    /** null means the reviewer rejected the value. */
+    readonly value: string | null;
+    readonly display: string | null;
+    readonly updated_at: string;
+}
+export interface ResultSetDetail extends ResultSet {
+    readonly products: readonly SavedProduct[];
+    readonly corrections: readonly Correction[];
 }
 export interface FieldDef {
     readonly id: string;
@@ -90,6 +133,12 @@ export interface Schema {
     readonly prompt: string | null;
     readonly default_prompt: string;
     readonly categories: readonly GarmentCategory[];
+}
+/** What `updateSchema()` and `resetSchema()` return: the stored fields and prompt. */
+export interface SavedSchema {
+    readonly fields: readonly FieldDef[];
+    readonly prompt: string | null;
+    readonly updated_at: string;
 }
 export interface Health {
     readonly status: string;
@@ -113,4 +162,57 @@ export interface ImageInput {
     readonly data: Uint8Array | ArrayBuffer | Blob;
     /** Defaults to a guess from the filename extension. */
     readonly contentType?: string;
+}
+export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'canceled';
+export interface SubmittedJob {
+    readonly job_id: string;
+    readonly status: JobStatus;
+    readonly total_images: number;
+    /** The set results are saved to; null for anonymous or `save: false`. */
+    readonly set: {
+        readonly id: string;
+        readonly name: string;
+    } | null;
+}
+export interface Job {
+    readonly job_id: string;
+    readonly status: JobStatus;
+    readonly created_at: string;
+    readonly updated_at: string;
+    readonly progress: {
+        readonly processed: number;
+        readonly total: number;
+        readonly failed: number;
+        readonly pct: number;
+    };
+    readonly usage: {
+        readonly input_tokens: number;
+        readonly output_tokens: number;
+    };
+    /** Products finished so far; grows while the job runs. */
+    readonly products: readonly Product[];
+    /** Present only when status is `failed`. */
+    readonly error?: string;
+}
+export interface JobSummary {
+    readonly job_id: string;
+    readonly status: JobStatus;
+    readonly created_at: string;
+    readonly processed_images: number;
+    readonly total_images: number;
+}
+export interface Taxonomy {
+    readonly taxonomy_version: string;
+    readonly attributes: Readonly<Record<string, {
+        readonly label: string;
+        readonly cardinality: 'single' | 'multi';
+        readonly cap?: number;
+        readonly values: readonly string[];
+    }>>;
+    /** Which attributes apply to each garment category. */
+    readonly categories: Readonly<Record<GarmentCategory, readonly string[]>>;
+}
+export interface SetImage {
+    readonly data: ArrayBuffer;
+    readonly contentType: string;
 }

@@ -67,6 +67,60 @@ await reviewQueue.push(queue);
 `toRows()` flattens the response to one row per attribute — the shape most
 warehouse and PIM imports want.
 
+## Saved sets
+
+With an API key, every `tag()` is saved to a set on your account, so results
+don't live only in your script:
+
+```ts
+const set = await hanger.createSet('AW24 dresses');
+await hanger.tag(batch1, { setId: set.id });
+await hanger.tag(batch2, { setId: set.id });
+
+const saved = await hanger.getSet(set.id);   // products + reviewer corrections
+await hanger.tag(images, { save: false });   // throwaway run
+```
+
+## Batch jobs
+
+```ts
+const job = await hanger.submitJob(images, { setName: 'AW24 nightly' });
+const done = await hanger.waitForJob(job.job_id, {
+  onProgress: (j) => console.log(`${j.progress.pct}%`),
+});
+```
+
+## Review corrections
+
+```ts
+await hanger.saveCorrection(set.id, {
+  productId, category: 'dress', attribute: 'neckline', value: 'scoop', display: 'Scoop',
+});
+// value: null records a rejection
+```
+
+## Sample content
+
+`generateContent()` turns a tagged product into titles, copy, SEO fields,
+FAQs, alt text, translations, channel titles and PIM mappings. It runs
+locally from templates, with no network call and no model, so treat the
+output as a draft. The rules (title word order, languages, channel limits,
+PIM field names) are configurable:
+
+```ts
+import { generateContent } from '@hanger/sdk';
+
+const { products, corrections } = await hanger.getSet(setId);
+const content = generateContent(products[0], {
+  corrections,
+  settings: { brand: 'Acme', tone: 'premium', languages: ['de'] },
+});
+content.title;          // "Acme White Colorblock Slim Mini Lace Dress"
+content.seo.metaTitle;  // "White Colorblock Slim Mini Lace Dress | Acme"
+```
+
+Every method and setting is in [docs/sdk.md](../docs/sdk.md).
+
 ## Choosing a model
 
 ```ts
