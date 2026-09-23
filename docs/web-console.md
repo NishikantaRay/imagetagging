@@ -154,8 +154,28 @@ languages and channels that are switched on.
   as badges on the tabs (`3 to review`, `2/3`, ✓) and on every grid card. The
   grid filters by **All / Needs attention / Ready** and sorts least-ready
   first by default.
-- **Navigation.** The header splits navigation (Workspace, Saved sets,
-  Integrations) from utilities (mode, Fields, Keys, account, theme). Product
+- **Catalog page** (`/app?view=catalog`, **Catalog** in the header). A
+  page of its own with a **Table / Cards** switch (table by default,
+  remembered in `localStorage` as `ce-catalog-layout`), search, the readiness
+  filter and sort. Clicking a product opens it in the Workspace. The
+  Workspace itself keeps Catalog health and the product cards, with an
+  **Open catalog table →** link. Every view has its own URL (`?view=catalog`,
+  `sets`, `integrations`), so pages can be linked and Back works.
+  - *Cards* show the photo, readiness, and up to four key values of the main
+    garment (colour, pattern, length, fabric…). Corrected values are shown in
+    periwinkle, and values that need review get an amber dot.
+  - *Table* ([CatalogTable.tsx](../web/src/components/CatalogTable.tsx)) has
+    **one row per garment and one column per attribute**. Each cell shows its
+    value with a status dot: auto-accepted, needs review, abstained,
+    corrected or rejected. `—` means not found, and `n/a` means the
+    attribute doesn't apply to that garment. Click a cell to pick a new
+    value, **Reject** it, or **Undo**. This is the same correction as in the
+    product view, so it updates readiness and content, and it saves to the
+    set. Column headers show how many rows are filled (`9/11`). **Columns**
+    hides and shows attributes, and search matches SKU, garment or any value.
+    The product column stays pinned while the table scrolls sideways.
+- **Navigation.** The header splits navigation (Workspace, Catalog, Saved
+  sets, Integrations) from utilities (mode, Fields, Keys, account, theme). Product
   photos stay pinned on wide screens while the tabs scroll.
 - **Export → content** downloads a JSON file with every product's generated
   content, your edits applied, the list of approved fields, and

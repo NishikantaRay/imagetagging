@@ -39,6 +39,14 @@ import type { Detection, ImageResult, Product, UploadItem } from '@/lib/types';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+type View = 'console' | 'catalog' | 'sets' | 'integrations';
+const VIEWS: readonly View[] = ['console', 'catalog', 'sets', 'integrations'];
+
+function viewFromUrl(): View {
+  const v = new URLSearchParams(window.location.search).get('view');
+  return VIEWS.includes(v as View) ? (v as View) : 'console';
+}
+
 interface Run {
   readonly products: readonly Product[];
   readonly perImage: readonly ImageResult[];
@@ -91,7 +99,24 @@ export function DemoPanel() {
   const [authOpen, setAuthOpen] = useState(false);
   const [corrections, setCorrections] = useState<Corrections>({});
   const [saveTo, setSaveTo] = useState<SaveTo>({ kind: 'new', name: '' });
-  const [view, setView] = useState<'console' | 'sets' | 'integrations'>('console');
+  const [view, setView] = useState<View>('console');
+  // Each view is its own page at `/app?view=…`, so it can be linked and the
+  // browser's Back button works. The URL is read once, then kept in step.
+  const urlSynced = useRef(false);
+  useEffect(() => {
+    setView(viewFromUrl());
+    const onPop = () => setView(viewFromUrl());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+  useEffect(() => {
+    if (!urlSynced.current) { urlSynced.current = true; return; }
+    if (viewFromUrl() === view) return;
+    const url = new URL(window.location.href);
+    if (view === 'console') url.searchParams.delete('view');
+    else url.searchParams.set('view', view);
+    window.history.pushState(null, '', url);
+  }, [view]);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const correct = useCallback((key: string, c: { value: string | null; display: string | null }) => {
@@ -438,6 +463,7 @@ export function DemoPanel() {
       onAuth={() => setAuthOpen(true)}
       section={view}
       onWorkspace={() => setView('console')}
+      onCatalog={() => setView('catalog')}
       onSets={health?.user ? () => { setView('sets'); } : undefined}
       onIntegrations={() => setView('integrations')}
       onSignOut={async () => { await signOut(); await reloadHealth(); setMode('demo'); startOver(); setView('console'); }}
@@ -459,6 +485,40 @@ export function DemoPanel() {
         <p role="status" className="mb-5 rounded-xl border border-warn/40 bg-warn-soft px-4 py-2.5 text-[12.5px] text-warn">
           {error}
         </p>
+      ) : null}
+
+      {view === 'catalog' ? (
+        run ? (
+          <>
+            <Breadcrumb
+              products={run.products} name={null} set={run.set}
+              onBatch={() => setView('console')}
+              onReset={() => { startOver(); setView('console'); }}
+              onAddToSet={() => { addToSet(); setView('console'); }}
+              onExport={(f) => exportRun(f, run.products)}
+            />
+            <ProductGrid page="catalog" products={run.products} items={items} readiness={readinessById}
+              corrections={corrections} onCorrect={correct}
+              onOpen={(id) => { setOpenProduct(id); setView('console'); }} />
+          </>
+        ) : running ? <Running progress={progress} /> : (
+          <div className="mx-auto max-w-[460px] py-16 text-center">
+            <h1 className="font-serif text-[28px] leading-tight">Catalog</h1>
+            <p className="mt-2 text-[13px] text-ink-2">
+              Nothing tagged yet. Tag some photos and every product and garment shows up here, as cards or as a table.
+            </p>
+            <div className="mt-5 flex justify-center gap-2">
+              <button type="button" onClick={() => void loadSample()}
+                className="rounded-full bg-accent px-4 py-2 text-[12.5px] font-medium text-accent-ink hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+                Load the sample catalog
+              </button>
+              <button type="button" onClick={() => setView('console')}
+                className="rounded-full border border-line px-4 py-2 text-[12.5px] text-ink-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+                Upload photos
+              </button>
+            </div>
+          </div>
+        )
       ) : null}
 
       {view === 'integrations' ? (
@@ -609,7 +669,9 @@ export function DemoPanel() {
             </div>
           ) : null}
           <CatalogDashboard products={run.products} content={content} />
-          <ProductGrid products={run.products} items={items} readiness={readinessById} onOpen={setOpenProduct} />
+          <ProductGrid page="workspace" products={run.products} items={items} readiness={readinessById}
+            corrections={corrections} onCorrect={correct} onOpen={setOpenProduct}
+            onOpenCatalog={() => setView('catalog')} />
         </>
       ) : null}
     </Shell>
@@ -618,7 +680,7 @@ export function DemoPanel() {
 
 /* ---------- chrome ---------- */
 
-function Shell({ children, mode, onMode, health, engineLabel, onSettings, onFields, section, onWorkspace, onSets, onIntegrations, onAuth, onSignOut, hideControls }: {
+function Shell({ children, mode, onMode, health, engineLabel, onSettings, onFields, section, onWorkspace, onCatalog, onSets, onIntegrations, onAuth, onSignOut, hideControls }: {
   children: React.ReactNode;
   mode: 'demo' | 'real';
   onMode: (m: 'demo' | 'real') => void;
@@ -626,8 +688,9 @@ function Shell({ children, mode, onMode, health, engineLabel, onSettings, onFiel
   engineLabel?: string;
   onSettings: () => void;
   onFields?: () => void;
-  section?: 'console' | 'sets' | 'integrations';
+  section?: View;
   onWorkspace?: () => void;
+  onCatalog?: () => void;
   onSets?: () => void;
   onIntegrations?: () => void;
   onAuth: () => void;
@@ -647,6 +710,7 @@ function Shell({ children, mode, onMode, health, engineLabel, onSettings, onFiel
             <nav aria-label="Console" className="flex items-center gap-1">
               {([
                 ['console', 'Workspace', onWorkspace],
+                ['catalog', 'Catalog', onCatalog],
                 ['sets', 'Saved sets', onSets],
                 ['integrations', 'Integrations', onIntegrations],
               ] as const).map(([id, label, go]) => go ? (
