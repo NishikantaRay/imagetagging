@@ -9,6 +9,9 @@ npm install @hanger/sdk
 
 Requires Node 18+ (or any runtime with `fetch` and `FormData`).
 
+Full reference, including helpers, retries, limits and known issues:
+[docs/sdk.md](../docs/sdk.md).
+
 ## Quick start
 
 ```ts

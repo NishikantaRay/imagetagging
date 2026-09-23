@@ -1,14 +1,20 @@
 # Catalog Enrichment API
 
 Node/Express service that extracts taxonomy-constrained apparel attributes from
-product photography using Claude vision, then merges every image of a product
-into one attribute set.
+product photography using a vision model (Anthropic, OpenAI, Gemini, or an
+offline mock), then merges every image of a product into one attribute set.
+
+Detailed docs: [architecture](../docs/architecture.md) ·
+[API reference](../docs/api-reference.md) ·
+[providers](../docs/providers.md) · [configuration](../docs/configuration.md) ·
+[security](../docs/security.md).
 
 ## Run
 
 ```bash
 npm install
-export ANTHROPIC_API_KEY=sk-ant-...   # without this, tagging returns 503
+export ANTHROPIC_API_KEY=sk-ant-...   # optional; with no provider key the mock is used
+export MASTER_KEY=$(openssl rand -hex 32)   # optional; enables accounts, SDK and BYOK keys
 npm run dev                            # :4000
 ```
 
@@ -24,7 +30,10 @@ npm run dev                            # :4000
 | `POST` | `/v1/auth/logout` | Clear the session |
 | `GET` | `/v1/auth/me` | Current user, or null |
 | `GET`/`POST`/`DELETE` | `/v1/keys` | Per-user provider keys (auth required) |
+| `GET`/`POST`/`DELETE` | `/v1/api-keys` | SDK keys `hng_live_…` (console session only) |
 | `POST` | `/v1/verify` | Check a provider's credentials with one tiny image |
+| `GET`/`PUT` | `/v1/schema` | The user's extraction fields and custom prompt |
+| `POST` | `/v1/schema/reset` | Restore the default fields and prompt |
 | `GET` | `/v1/taxonomy` | The versioned taxonomy and per-category applicability |
 | `POST` | `/v1/tag` | Synchronous tagging (§3.1). `multipart/form-data`, repeated `images` fields |
 | `POST` | `/v1/jobs` | Submit a batch (§3.2); returns `202` with a `job_id` |
@@ -58,8 +67,9 @@ Images are grouped into products by filename stem — `AW24-1042_front.jpg` and
 
 ## Cost
 
-One Claude call per image. The taxonomy block is marked `cache_control:
-ephemeral`, so it is cached across calls rather than re-billed each time.
+One provider call per image. On Anthropic the system block (instructions +
+vocabulary) is marked `cache_control: ephemeral`, so it is cached across calls
+rather than re-billed each time.
 
 ## Accounts
 
