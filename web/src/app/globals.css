@@ -1,0 +1,160 @@
+@import "tailwindcss";
+
+/* Palette follows the reference: a soft, near-white ground with periwinkle as
+   the single accent. Neutrals carry a faint violet bias so they sit with the
+   accent rather than fighting it. */
+@theme {
+  --color-ground:   #fdfcfa;
+  --color-panel:    #ffffff;
+  --color-raised:   #f5f3ef;
+  --color-ink:      #1f1e24;
+  --color-ink-2:    #53505e;
+  --color-ink-3:    #6b6878;
+  --color-line:     #e7e3db;
+  --color-line-2:   #f1eee8;
+
+  --color-accent:      #4a4ec4;
+  --color-accent-ink:  #ffffff;
+  --color-accent-soft: #ececfb;
+
+  --color-ok:        #2a6f4e;
+  --color-ok-soft:   #e7f3ec;
+  --color-warn:      #8a5a14;
+  --color-warn-soft: #fbf1dd;
+  --color-mute:      #6b6878;
+  --color-mute-soft: #f1eee8;
+  --color-danger:    #a5334a;
+  --color-danger-soft:#fbeaee;
+
+
+  /* Family hues — assigned per attribute family so a chip's colour tells you
+     what kind of attribute it is. Tuned to sit together at low saturation. */
+  --color-h1:      #4a4ec4;  --color-h1-soft: #ececfb;  /* form      */
+  --color-h2:      #1d6f62;  --color-h2-soft: #e3f2ef;  /* colour    */
+  --color-h3:      #8f4f1c;  --color-h3-soft: #fbeee2;  /* surface   */
+  --color-h4:      #9c3f7f;  --color-h4-soft: #fbe9f4;  /* detail    */
+  --color-h5:      #35608f;  --color-h5-soft: #e8f0f9;  /* use       */
+
+  --font-sans:  var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-serif), ui-serif, Georgia, serif;
+  --font-mono:  var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Light is the base palette, on bare :root so every token always resolves. */
+:root {
+  --color-ground:   #fdfcfa;
+  --color-panel:    #ffffff;
+  --color-raised:   #f5f3ef;
+  --color-ink:      #1f1e24;
+  --color-ink-2:    #53505e;
+  --color-ink-3:    #6b6878;
+  --color-line:     #e7e3db;
+  --color-line-2:   #f1eee8;
+
+  --color-accent:      #4a4ec4;
+  --color-accent-ink:  #ffffff;
+  --color-accent-soft: #ececfb;
+
+  --color-ok:         #2a6f4e;
+  --color-ok-soft:    #e7f3ec;
+  --color-warn:       #8a5a14;
+  --color-warn-soft:  #fbf1dd;
+  --color-mute:       #6b6878;
+  --color-mute-soft:  #f1eee8;
+  --color-danger:     #a5334a;
+  --color-danger-soft:#fbeaee;
+
+  /* Family hues — assigned per attribute family so a chip's colour tells you
+     what kind of attribute it is. Tuned to sit together at low saturation. */
+  --color-h1:      #4a4ec4;  --color-h1-soft: #ececfb;  /* form      */
+  --color-h2:      #1d6f62;  --color-h2-soft: #e3f2ef;  /* colour    */
+  --color-h3:      #8f4f1c;  --color-h3-soft: #fbeee2;  /* surface   */
+  --color-h4:      #9c3f7f;  --color-h4-soft: #fbe9f4;  /* detail    */
+  --color-h5:      #35608f;  --color-h5-soft: #e8f0f9;  /* use       */
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --color-ground:   #16151b;
+    --color-panel:    #1d1c24;
+    --color-raised:   #26242e;
+    --color-ink:      #efedf4;
+    --color-ink-2:    #b3afc0;
+    --color-ink-3:    #928ea2;
+    --color-line:     #332f3d;
+    --color-line-2:   #27242f;
+
+    --color-accent:      #9b9cf0;
+    --color-accent-ink:  #16151b;
+    --color-accent-soft: #272747;
+
+    --color-ok:        #6bc79a;
+    --color-ok-soft:   #172a20;
+    --color-warn:      #dda85f;
+    --color-warn-soft: #2d2517;
+    --color-mute:      #928ea2;
+    --color-mute-soft: #27242f;
+    --color-danger:    #e28d9f;
+    --color-danger-soft:#2e1d24;
+
+    --color-h1:      #9b9cf0;  --color-h1-soft: #272747;
+    --color-h2:      #5fc4b0;  --color-h2-soft: #15302b;
+    --color-h3:      #e0a267;  --color-h3-soft: #33251a;
+    --color-h4:      #e28fc4;  --color-h4-soft: #331f2c;
+    --color-h5:      #86b4e6;  --color-h5-soft: #1c2a3b;
+
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --color-ground:   #16151b;
+  --color-panel:    #1d1c24;
+  --color-raised:   #26242e;
+  --color-ink:      #efedf4;
+  --color-ink-2:    #b3afc0;
+  --color-ink-3:    #928ea2;
+  --color-line:     #332f3d;
+  --color-line-2:   #27242f;
+
+  --color-accent:      #9b9cf0;
+  --color-accent-ink:  #16151b;
+  --color-accent-soft: #272747;
+
+  --color-ok:        #6bc79a;
+  --color-ok-soft:   #172a20;
+  --color-warn:      #dda85f;
+  --color-warn-soft: #2d2517;
+  --color-mute:      #928ea2;
+  --color-mute-soft: #27242f;
+  --color-danger:    #e28d9f;
+  --color-danger-soft:#2e1d24;
+
+  --color-h1:      #9b9cf0;  --color-h1-soft: #272747;
+  --color-h2:      #5fc4b0;  --color-h2-soft: #15302b;
+  --color-h3:      #e0a267;  --color-h3-soft: #33251a;
+  --color-h4:      #e28fc4;  --color-h4-soft: #331f2c;
+  --color-h5:      #86b4e6;  --color-h5-soft: #1c2a3b;
+
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+
+html, body { background: var(--color-ground); }
+body {
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.tnum { font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

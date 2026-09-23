@@ -1,0 +1,542 @@
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
+import {
+  createApiKey, listApiKeys, revokeApiKey, userIdForApiKey,
+} from './apiKeys.js';
+import {
+  COOKIE_NAME, authenticate, cookieOptions, findUserById, issueToken, register,
+  validateCredentials, verifyToken, type User,
+} from './auth.js';
+import { jobs } from './jobs.js';
+import {
+  deleteKey, listKeys, masterKeyConfigured, saveKey, useKey,
+} from './keystore.js';
+import { runProduct, type InputImage, type ProductInput } from './pipeline.js';
+import {
+  defaultFields, getSchema, resetSchema, saveSchema, validateFields,
+  type FieldDef,
+} from './schemaStore.js';
+import { DEFAULT_PROVIDER, PROVIDERS, getProvider, type ProviderId } from './providers/index.js';
+import { DEFAULT_PROMPT } from './providers/prompt.js';
+import {
+  GARMENT_ATTRIBUTES, GARMENT_CATEGORIES, MODEL_ID, TAXONOMY, TAXONOMY_VERSION,
+} from './taxonomy.js';
+
+const PORT = Number(process.env.PORT ?? 4000);
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_IMAGES_PER_REQUEST = 24;
+
+/** Resolve which provider, model and key a request should run with.
+ *  Precedence: explicit request > stored BYOK key > server env key. */
+interface Resolved {
+  provider: ReturnType<typeof getProvider>;
+  model?: string;
+  apiKey?: string;
+  fields: FieldDef[];
+  prompt: string | null;
+}
+
+function resolve(req: Request): Resolved {
+  const body = req.body as { provider?: string; model?: string } | undefined;
+  const id = (body?.provider
+    ?? (req.query.provider as string | undefined)
+    ?? DEFAULT_PROVIDER) as ProviderId;
+  const provider = getProvider(id);
+
+  // A key sent per-request wins, then the signed-in user's stored key, then
+  // the server's own env key.
+  const header = req.get('x-provider-key') ?? undefined;
+  const stored = req.user && masterKeyConfigured() ? useKey(req.user.id, id) : undefined;
+  // Signed-in users get their own field set; anonymous runs use the defaults.
+  const schema = req.user ? getSchema(req.user.id) : null;
+  return {
+    provider,
+    model: body?.model ?? (req.query.model as string | undefined),
+    apiKey: header ?? stored,
+    fields: schema?.fields ?? defaultFields(),
+    prompt: schema?.prompt ?? null,
+  };
+}
+
+function ready(r: Resolved): boolean {
+  return r.provider.isConfigured() || Boolean(r.apiKey);
+}
+
+const app = express();
+// Credentials must be allowed for the session cookie to travel.
+app.use(cors({ origin: process.env.CORS_ORIGIN ?? true, credentials: true }));
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
+
+/** Attaches req.user when a valid session cookie is present. */
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace Express {
+    interface Request {
+      user?: User;
+      /** True when the caller authenticated with an API key rather than a cookie. */
+      viaApiKey?: boolean;
+    }
+  }
+}
+
+app.use((req, res, next) => {
+  if (!masterKeyConfigured()) return next();
+
+  // SDK clients send `Authorization: Bearer hng_live_…`; browsers send a cookie.
+  const auth = req.get('authorization');
+  if (auth?.startsWith('Bearer ')) {
+    const userId = userIdForApiKey(auth.slice(7).trim());
+    if (!userId) {
+      res.status(401).json({
+        error: { type: 'unauthorized', message: 'That API key is not valid or has been revoked.' },
+      });
+      return;
+    }
+    req.user = findUserById(userId) ?? undefined;
+    req.viaApiKey = true;
+    return next();
+  }
+
+  const token = (req.cookies as Record<string, string> | undefined)?.[COOKIE_NAME];
+  if (token) req.user = verifyToken(token) ?? undefined;
+  next();
+});
+
+function requireAuth(req: Request, res: Response): User | null {
+  if (req.user) return req.user;
+  res.status(401).json({ error: { type: 'unauthorized', message: 'Sign in to continue.' } });
+  return null;
+}
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_IMAGE_BYTES, files: MAX_IMAGES_PER_REQUEST },
+});
+
+/** Group files into products by SKU-style filename stem, matching how catalog
+ *  batches are named: `AW24-1042_front.jpg`. */
+function groupByStem(files: Express.Multer.File[]): ProductInput[] {
+  const stemOf = (name: string): string | null => {
+    const base = name.replace(/\.[a-z0-9]+$/i, '');
+    const m = base.match(/^(.*?)[_\-\s]+(front|back|side|detail|alt|flat|model|\d{1,2})$/i);
+    return m && m[1] && m[1].length >= 2 ? m[1] : null;
+  };
+
+  const groups = new Map<string, InputImage[]>();
+  let n = 0;
+  for (const f of files) {
+    const stem = stemOf(f.originalname) ?? f.originalname.replace(/\.[a-z0-9]+$/i, '');
+    const list = groups.get(stem) ?? [];
+    list.push({
+      imageId: `img_${String(++n).padStart(3, '0')}`,
+      filename: f.originalname,
+      buffer: f.buffer,
+      mediaType: f.mimetype,
+    });
+    groups.set(stem, list);
+  }
+
+  return [...groups.entries()].map(([name, images], i) => ({
+    productId: `prod_${i + 1}`, name, images,
+  }));
+}
+
+function requireReady(r: Resolved, res: Response): boolean {
+  if (ready(r)) return true;
+  res.status(503).json({
+    error: {
+      type: 'missing_credentials',
+      provider: r.provider.info.id,
+      message: `No API key for ${r.provider.info.label}. Add one in Settings, send it as x-provider-key, or set the server env var.`,
+    },
+  });
+  return false;
+}
+
+/* ---------- meta ---------- */
+
+app.get('/health', (req, res) => {
+  const stored = req.user && masterKeyConfigured() ? listKeys(req.user.id) : [];
+  const providers = PROVIDERS.map((p) => ({
+    ...p.info,
+    /** Configured by the operator's env, or by a stored BYOK key. */
+    ready: p.isConfigured() || stored.some((k) => k.provider === p.info.id),
+    source: p.isConfigured() ? 'env' : stored.some((k) => k.provider === p.info.id) ? 'byok' : null,
+  }));
+  res.json({
+    status: 'ok',
+    model: MODEL_ID,
+    taxonomy_version: TAXONOMY_VERSION,
+    default_provider: DEFAULT_PROVIDER,
+    key_storage: masterKeyConfigured(),
+    user: req.user ?? null,
+    providers,
+    inference: providers.some((p) => p.ready && p.id !== 'mock'),
+  });
+});
+
+/* ---------- auth ---------- */
+
+app.post('/v1/auth/register', async (req, res) => {
+  if (!masterKeyConfigured()) {
+    res.status(503).json({ error: { type: 'configuration_error', message: 'MASTER_KEY is not set, so accounts cannot be created.' } });
+    return;
+  }
+  const { email, password, name } = req.body as
+    { email?: string; password?: string; name?: string };
+  if (!email || !password) {
+    res.status(400).json({ error: { type: 'invalid_request', message: 'Email and password are required.' } });
+    return;
+  }
+  const invalid = validateCredentials(email, password);
+  if (invalid) {
+    res.status(400).json({ error: { type: 'invalid_request', message: invalid } });
+    return;
+  }
+  const result = await register(email, password, name);
+  if ('error' in result) {
+    res.status(409).json({ error: { type: 'conflict', message: result.error } });
+    return;
+  }
+  res.cookie(COOKIE_NAME, issueToken(result.user), cookieOptions);
+  res.status(201).json({ user: result.user });
+});
+
+app.post('/v1/auth/login', async (req, res) => {
+  if (!masterKeyConfigured()) {
+    res.status(503).json({ error: { type: 'configuration_error', message: 'MASTER_KEY is not set, so sign-in is unavailable.' } });
+    return;
+  }
+  const { email, password } = req.body as { email?: string; password?: string };
+  if (!email || !password) {
+    res.status(400).json({ error: { type: 'invalid_request', message: 'Email and password are required.' } });
+    return;
+  }
+  const result = await authenticate(email, password);
+  if ('error' in result) {
+    res.status(401).json({ error: { type: 'unauthorized', message: result.error } });
+    return;
+  }
+  res.cookie(COOKIE_NAME, issueToken(result.user), cookieOptions);
+  res.json({ user: result.user });
+});
+
+app.post('/v1/auth/logout', (_req, res) => {
+  res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: undefined });
+  res.status(204).end();
+});
+
+app.get('/v1/auth/me', (req, res) => {
+  res.json({ user: req.user ?? null });
+});
+
+/* ---------- SDK credentials ---------- */
+
+/** Minting credentials is a session-only action, so a leaked SDK key cannot
+ *  escalate by creating more keys. */
+function requireSession(req: Request, res: Response): User | null {
+  const user = requireAuth(req, res);
+  if (!user) return null;
+  if (req.viaApiKey) {
+    res.status(403).json({
+      error: { type: 'forbidden', message: 'Sign in from the console to manage API keys.' },
+    });
+    return null;
+  }
+  return user;
+}
+
+app.get('/v1/api-keys', (req, res) => {
+  const user = requireSession(req, res);
+  if (!user) return;
+  res.json({ keys: listApiKeys(user.id) });
+});
+
+app.post('/v1/api-keys', (req, res) => {
+  const user = requireSession(req, res);
+  if (!user) return;
+  const { name } = req.body as { name?: string };
+  const created = createApiKey(user.id, name);
+  // The secret appears in this response only.
+  res.status(201).json(created);
+});
+
+app.delete('/v1/api-keys/:id', (req, res) => {
+  const user = requireSession(req, res);
+  if (!user) return;
+  res.status(revokeApiKey(user.id, req.params.id) ? 204 : 404).end();
+});
+
+/* ---------- BYOK: keys are encrypted at rest, never returned ---------- */
+
+app.get('/v1/keys', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  if (!masterKeyConfigured()) {
+    res.status(503).json({ error: { type: 'configuration_error', message: 'MASTER_KEY is not set, so keys cannot be stored. Generate one with `openssl rand -hex 32`.' } });
+    return;
+  }
+  res.json({ keys: listKeys(user.id) });
+});
+
+app.post('/v1/keys', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  if (!masterKeyConfigured()) {
+    res.status(503).json({ error: { type: 'configuration_error', message: 'MASTER_KEY is not set, so keys cannot be stored.' } });
+    return;
+  }
+  const { provider, api_key: apiKey, label } = req.body as
+    { provider?: string; api_key?: string; label?: string };
+
+  if (!provider || !apiKey) {
+    res.status(400).json({ error: { type: 'invalid_request', message: 'provider and api_key are required.' } });
+    return;
+  }
+  let info;
+  try {
+    info = getProvider(provider).info;
+  } catch {
+    res.status(400).json({ error: { type: 'invalid_request', message: `Unknown provider: ${provider}` } });
+    return;
+  }
+  if (info.id === 'mock') {
+    res.status(400).json({ error: { type: 'invalid_request', message: 'The local mock needs no key.' } });
+    return;
+  }
+  if (info.keyPrefix && !apiKey.startsWith(info.keyPrefix)) {
+    res.status(400).json({ error: { type: 'invalid_request', message: `A ${info.label} key normally starts with "${info.keyPrefix}". Check you pasted the right one.` } });
+    return;
+  }
+  res.status(201).json({ key: saveKey(user.id, info.id, apiKey.trim(), label) });
+});
+
+/** Confirm a provider's credentials actually work, by running one tiny image
+ *  through it. Cheap, and it surfaces a bad key at setup rather than mid-batch. */
+app.post('/v1/verify', async (req: Request, res: Response) => {
+  const resolved = resolve(req);
+  if (!ready(resolved)) {
+    res.status(400).json({ ok: false, error: `No key stored for ${resolved.provider.info.label}.` });
+    return;
+  }
+  // 1x1 PNG — enough to exercise auth without a real inference bill.
+  const pixel = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  try {
+    await resolved.provider.extract({
+      buffer: pixel, mediaType: 'image/png',
+      model: resolved.model, apiKey: resolved.apiKey,
+      fields: resolved.fields, prompt: resolved.prompt,
+    });
+    res.json({ ok: true, provider: resolved.provider.info.id });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const auth = /401|403|authentication|invalid.*key|unauthor|permission/i.test(message);
+    res.status(200).json({
+      ok: false,
+      provider: resolved.provider.info.id,
+      error: auth
+        ? `${resolved.provider.info.label} rejected that key.`
+        : `${resolved.provider.info.label} could not be reached: ${message.slice(0, 160)}`,
+    });
+  }
+});
+
+app.delete('/v1/keys/:id', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  res.status(deleteKey(user.id, req.params.id) ? 204 : 404).end();
+});
+
+/** The taxonomy is a first-class versioned artifact, so clients can fetch it
+ *  rather than hardcoding a copy (§2.2). */
+app.get('/v1/taxonomy', (_req, res) => {
+  res.json({
+    taxonomy_version: TAXONOMY_VERSION,
+    attributes: TAXONOMY,
+    categories: GARMENT_ATTRIBUTES,
+  });
+});
+
+/* ---------- extraction schema: the user's own fields + prompt ---------- */
+
+app.get('/v1/schema', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const schema = getSchema(user.id);
+  res.json({ ...schema, default_prompt: DEFAULT_PROMPT, categories: GARMENT_CATEGORIES });
+});
+
+app.put('/v1/schema', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const { fields, prompt } = req.body as { fields?: unknown; prompt?: string | null };
+  const invalid = validateFields(fields);
+  if (invalid) {
+    res.status(400).json({ error: { type: 'invalid_request', message: invalid } });
+    return;
+  }
+  if (prompt != null && typeof prompt !== 'string') {
+    res.status(400).json({ error: { type: 'invalid_request', message: 'prompt must be text.' } });
+    return;
+  }
+  if (typeof prompt === 'string' && prompt.length > 8000) {
+    res.status(400).json({ error: { type: 'invalid_request', message: 'That prompt is over 8000 characters.' } });
+    return;
+  }
+  res.json(saveSchema(user.id, fields as FieldDef[], prompt ?? null));
+});
+
+app.post('/v1/schema/reset', (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  res.json({ ...resetSchema(user.id), default_prompt: DEFAULT_PROMPT });
+});
+
+/* ---------- §3.1 synchronous API ---------- */
+
+app.post('/v1/tag', upload.array('images', MAX_IMAGES_PER_REQUEST),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const resolved = resolve(req);
+      if (!requireReady(resolved, res)) return;
+      const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+      if (files.length === 0) {
+        res.status(400).json({ error: { type: 'invalid_request', message: 'No images uploaded. Send multipart/form-data with one or more `images` fields.' } });
+        return;
+      }
+
+      const started = Date.now();
+      const products = groupByStem(files);
+      const results = [];
+      for (const product of products) {
+        results.push(await runProduct(resolved.provider, product, {
+          concurrency: 4, model: resolved.model, apiKey: resolved.apiKey,
+          fields: resolved.fields, prompt: resolved.prompt,
+        }));
+      }
+
+      res.json({
+        request_id: `req_${Date.now().toString(36)}`,
+        taxonomy_version: TAXONOMY_VERSION,
+        provider: resolved.provider.info.id,
+        model: resolved.model ?? resolved.provider.info.defaultModel,
+        generated_at: new Date().toISOString(),
+        latency_ms: Date.now() - started,
+        products: results,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+/* ---------- §3.2 batch API ---------- */
+
+app.post('/v1/jobs', upload.array('images', MAX_IMAGES_PER_REQUEST),
+  (req: Request, res: Response) => {
+    const resolved = resolve(req);
+    if (!requireReady(resolved, res)) return;
+    const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+    if (files.length === 0) {
+      res.status(400).json({ error: { type: 'invalid_request', message: 'No images uploaded.' } });
+      return;
+    }
+
+    const products = groupByStem(files);
+    const job = jobs.create(files.length);
+    res.status(202).json({ job_id: job.id, status: job.status, total_images: job.total_images });
+
+    // Run after responding — the client polls for progress.
+    void (async () => {
+      jobs.update(job.id, { status: 'running' });
+      try {
+        for (const product of products) {
+          const result = await runProduct(resolved.provider, product, {
+            concurrency: 2, // batch yields to synchronous traffic
+            model: resolved.model,
+            apiKey: resolved.apiKey,
+            fields: resolved.fields,
+            prompt: resolved.prompt,
+            onImageDone: (failed, usage) => {
+              const j = jobs.get(job.id);
+              if (!j) return;
+              jobs.update(job.id, {
+                processed_images: j.processed_images + 1,
+                failed_images: j.failed_images + (failed ? 1 : 0),
+                usage: {
+                  input_tokens: j.usage.input_tokens + usage.inputTokens,
+                  output_tokens: j.usage.output_tokens + usage.outputTokens,
+                },
+              });
+            },
+          });
+          const j = jobs.get(job.id);
+          if (!j) return; // job expired
+          jobs.update(job.id, { products: [...j.products, result] });
+        }
+        jobs.update(job.id, { status: 'completed' });
+      } catch (err) {
+        jobs.update(job.id, {
+          status: 'failed',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })();
+  });
+
+app.get('/v1/jobs', (_req, res) => {
+  res.json({
+    jobs: jobs.list().map((j) => ({
+      job_id: j.id, status: j.status, created_at: j.created_at,
+      processed_images: j.processed_images, total_images: j.total_images,
+    })),
+  });
+});
+
+app.get('/v1/jobs/:id', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) {
+    res.status(404).json({ error: { type: 'not_found', message: `No job ${req.params.id}` } });
+    return;
+  }
+  // Partial results are available while the job runs (§2.6).
+  res.json({
+    job_id: job.id,
+    status: job.status,
+    created_at: job.created_at,
+    updated_at: job.updated_at,
+    progress: {
+      processed: job.processed_images,
+      total: job.total_images,
+      failed: job.failed_images,
+      pct: job.total_images ? Math.round((job.processed_images / job.total_images) * 100) : 0,
+    },
+    usage: job.usage,
+    products: job.products,
+    ...(job.error ? { error: job.error } : {}),
+  });
+});
+
+/* ---------- errors ---------- */
+
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof multer.MulterError) {
+    res.status(400).json({ error: { type: 'invalid_request', message: err.message } });
+    return;
+  }
+  const message = err instanceof Error ? err.message : 'unexpected error';
+  console.error('[api]', message);
+  res.status(500).json({ error: { type: 'internal_error', message } });
+});
+
+app.listen(PORT, () => {
+  const ready = PROVIDERS.filter((p) => p.isConfigured()).map((p) => p.info.id);
+  console.log(`[api] listening on :${PORT}`);
+  console.log(`[api] providers from env: ${ready.length ? ready.join(', ') : 'none'} | default: ${DEFAULT_PROVIDER}`);
+  console.log(`[api] key storage: ${masterKeyConfigured() ? 'enabled (AES-256-GCM)' : 'disabled (set MASTER_KEY)'}`);
+});
