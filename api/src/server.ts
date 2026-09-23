@@ -21,7 +21,7 @@ import {
 import { DEFAULT_PROVIDER, PROVIDERS, getProvider, type ProviderId } from './providers/index.js';
 import { DEFAULT_PROMPT } from './providers/prompt.js';
 import {
-  GARMENT_ATTRIBUTES, GARMENT_CATEGORIES, MODEL_ID, TAXONOMY, TAXONOMY_VERSION,
+  GARMENT_ATTRIBUTES, GARMENT_CATEGORIES, TAXONOMY, TAXONOMY_VERSION,
 } from './taxonomy.js';
 
 const PORT = Number(process.env.PORT ?? 4000);
@@ -36,14 +36,25 @@ interface Resolved {
   apiKey?: string;
   fields: FieldDef[];
   prompt: string | null;
+  /** May fall back to the operator's env key. */
+  envAllowed: boolean;
 }
+
+/** Bad client input, surfaced as a 400 by the error handler. */
+class InvalidRequest extends Error {}
 
 function resolve(req: Request): Resolved {
   const body = req.body as { provider?: string; model?: string } | undefined;
   const id = (body?.provider
     ?? (req.query.provider as string | undefined)
     ?? DEFAULT_PROVIDER) as ProviderId;
-  const provider = getProvider(id);
+  let provider;
+  try {
+    provider = getProvider(id);
+  } catch {
+    throw new InvalidRequest(
+      `Unknown provider: ${id}. Use one of ${PROVIDERS.map((p) => p.info.id).join(', ')}.`);
+  }
 
   // A key sent per-request wins, then the signed-in user's stored key, then
   // the server's own env key.
@@ -57,11 +68,15 @@ function resolve(req: Request): Resolved {
     apiKey: header ?? stored,
     fields: schema?.fields ?? defaultFields(),
     prompt: schema?.prompt ?? null,
+    // Once accounts exist, anonymous callers must not spend the operator's
+    // keys. Without MASTER_KEY there are no accounts, so it is a local
+    // single-user setup and env keys stay open.
+    envAllowed: Boolean(req.user) || !masterKeyConfigured() || provider.info.id === 'mock',
   };
 }
 
 function ready(r: Resolved): boolean {
-  return r.provider.isConfigured() || Boolean(r.apiKey);
+  return Boolean(r.apiKey) || (r.envAllowed && r.provider.isConfigured());
 }
 
 const app = express();
@@ -146,6 +161,15 @@ function groupByStem(files: Express.Multer.File[]): ProductInput[] {
 
 function requireReady(r: Resolved, res: Response): boolean {
   if (ready(r)) return true;
+  if (!r.envAllowed && r.provider.isConfigured()) {
+    res.status(401).json({
+      error: {
+        type: 'unauthorized',
+        message: `Sign in or use an API key to run ${r.provider.info.label}, or send your own key as x-provider-key.`,
+      },
+    });
+    return false;
+  }
   res.status(503).json({
     error: {
       type: 'missing_credentials',
@@ -160,15 +184,21 @@ function requireReady(r: Resolved, res: Response): boolean {
 
 app.get('/health', (req, res) => {
   const stored = req.user && masterKeyConfigured() ? listKeys(req.user.id) : [];
-  const providers = PROVIDERS.map((p) => ({
-    ...p.info,
-    /** Configured by the operator's env, or by a stored BYOK key. */
-    ready: p.isConfigured() || stored.some((k) => k.provider === p.info.id),
-    source: p.isConfigured() ? 'env' : stored.some((k) => k.provider === p.info.id) ? 'byok' : null,
-  }));
+  // Mirrors resolve(): anonymous callers can't use env keys once accounts exist.
+  const envOpen = Boolean(req.user) || !masterKeyConfigured();
+  const providers = PROVIDERS.map((p) => {
+    const env = p.isConfigured() && (envOpen || p.info.id === 'mock');
+    const byok = stored.some((k) => k.provider === p.info.id);
+    return {
+      ...p.info,
+      /** Usable by this caller: via the operator's env, or a stored BYOK key. */
+      ready: env || byok,
+      source: env ? 'env' : byok ? 'byok' : null,
+    };
+  });
   res.json({
     status: 'ok',
-    model: MODEL_ID,
+    model: getProvider(DEFAULT_PROVIDER).info.defaultModel,
     taxonomy_version: TAXONOMY_VERSION,
     default_provider: DEFAULT_PROVIDER,
     key_storage: masterKeyConfigured(),
@@ -319,7 +349,10 @@ app.post('/v1/keys', (req, res) => {
 app.post('/v1/verify', async (req: Request, res: Response) => {
   const resolved = resolve(req);
   if (!ready(resolved)) {
-    res.status(400).json({ ok: false, error: `No key stored for ${resolved.provider.info.label}.` });
+    const error = !resolved.envAllowed && resolved.provider.isConfigured()
+      ? `Sign in to check ${resolved.provider.info.label}.`
+      : `No key stored for ${resolved.provider.info.label}.`;
+    res.status(400).json({ ok: false, error });
     return;
   }
   // 1x1 PNG — enough to exercise auth without a real inference bill.
@@ -448,7 +481,7 @@ app.post('/v1/jobs', upload.array('images', MAX_IMAGES_PER_REQUEST),
     }
 
     const products = groupByStem(files);
-    const job = jobs.create(files.length);
+    const job = jobs.create(files.length, req.user?.id ?? null);
     res.status(202).json({ job_id: job.id, status: job.status, total_images: job.total_images });
 
     // Run after responding — the client polls for progress.
@@ -489,9 +522,13 @@ app.post('/v1/jobs', upload.array('images', MAX_IMAGES_PER_REQUEST),
     })();
   });
 
-app.get('/v1/jobs', (_req, res) => {
+/** Jobs belong to whoever created them. Anonymous runs are only listable when
+ *  there are no accounts at all (local single-user setup). */
+app.get('/v1/jobs', (req, res) => {
+  const owner = req.user?.id ?? null;
+  const visible = owner || !masterKeyConfigured() ? jobs.list(owner) : [];
   res.json({
-    jobs: jobs.list().map((j) => ({
+    jobs: visible.map((j) => ({
       job_id: j.id, status: j.status, created_at: j.created_at,
       processed_images: j.processed_images, total_images: j.total_images,
     })),
@@ -499,7 +536,9 @@ app.get('/v1/jobs', (_req, res) => {
 });
 
 app.get('/v1/jobs/:id', (req, res) => {
-  const job = jobs.get(req.params.id);
+  const found = jobs.get(req.params.id);
+  // Someone else's job looks exactly like a missing one.
+  const job = found && found.owner === (req.user?.id ?? null) ? found : undefined;
   if (!job) {
     res.status(404).json({ error: { type: 'not_found', message: `No job ${req.params.id}` } });
     return;
@@ -525,7 +564,7 @@ app.get('/v1/jobs/:id', (req, res) => {
 /* ---------- errors ---------- */
 
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-  if (err instanceof multer.MulterError) {
+  if (err instanceof multer.MulterError || err instanceof InvalidRequest) {
     res.status(400).json({ error: { type: 'invalid_request', message: err.message } });
     return;
   }

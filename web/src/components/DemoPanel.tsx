@@ -13,7 +13,7 @@ import { FieldEditor } from './FieldEditor';
 import { Logo } from './Logo';
 import { ThemeToggle } from './ThemeToggle';
 import {
-  probeApi, signOut, tagImages, verifyProvider,
+  probeApi, saveSchema, signOut, tagImages, verifyProvider,
   type ApiHealth, type FieldDef,
 } from '@/lib/apiClient';
 import { detectInImage } from '@/lib/detect';
@@ -229,6 +229,10 @@ export function DemoPanel() {
           keyStorage={health.key_storage}
           onCancel={() => { setAuthOpen(false); setMode('demo'); }}
           onDone={async () => {
+            // Field edits made while signed out become the account's schema,
+            // so server runs use them rather than the defaults.
+            const local = readLocalSchema();
+            if (local) await saveSchema(local.fields, local.prompt);
             const h = await reloadHealth();
             setAuthOpen(false);
             // Signing in from the header shouldn't drag a demo user into

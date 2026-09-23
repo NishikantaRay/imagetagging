@@ -65,8 +65,10 @@ runs with:
 `DEFAULT_PROVIDER` is fixed at startup as the first of `anthropic`, `openai`
 or `gemini` that has an env key, or `mock` if none does.
 
-If the provider has neither an env key nor a resolved key, the request fails
-with `503 missing_credentials`.
+An unknown provider id fails with `400 invalid_request`. When `MASTER_KEY` is
+set, **anonymous** callers may not fall back to env keys (`401`) unless the
+provider is `mock` or they send `x-provider-key`. If there is no usable key at
+all, the request fails with `503 missing_credentials`.
 
 ### 3. Group files into products
 
@@ -230,7 +232,9 @@ queued ──► running ──► completed
 After every image it increments `processed_images` and `failed_images` and
 adds up token `usage`. After every product it appends the result to
 `products`, so `GET /v1/jobs/:id` returns partial results while the job is
-running. Jobs are kept in a `Map` and swept an hour after creation, and
+running. Each job records its creator (`owner`, a user id or `null`), and the job
+routes only show a caller their own jobs. Jobs are kept in a `Map` and swept
+an hour after creation, and
 **all jobs are lost on restart**. The `canceled` status exists in the type,
 but nothing sets it.
 

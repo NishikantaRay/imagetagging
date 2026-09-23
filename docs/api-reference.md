@@ -11,10 +11,15 @@ unless marked multipart.
 |---|---|---|
 | Session cookie | `ce_session` (httpOnly JWT, 7 days), set by register/login | Web console. Send with `credentials: 'include'` |
 | API key | `Authorization: Bearer hng_live_…` | SDK and server-to-server |
-| Anonymous | nothing | curl, local testing. Uses default fields and env provider keys only |
+| Anonymous | nothing | curl, local testing. Uses default fields. See the env-key rule below |
 
 Both methods need `MASTER_KEY`. Without it, cookies and bearer tokens are
 **ignored** and every request is anonymous.
+
+**Env-key rule.** When `MASTER_KEY` is set, anonymous callers **cannot** use
+the server's env provider keys. They get `401 unauthorized` unless they use
+`provider=mock` or send their own `x-provider-key`. Without `MASTER_KEY` there
+are no accounts (a local single-user setup), so env keys stay open to everyone.
 
 Auth levels used below:
 
@@ -31,8 +36,8 @@ Auth levels used below:
 
 | `type` | HTTP | Meaning |
 |---|---|---|
-| `invalid_request` | 400 | Bad input, including multer limit errors (file too large, too many files) |
-| `unauthorized` | 401 | Not signed in, bad credentials, or an invalid or revoked API key |
+| `invalid_request` | 400 | Bad input, including an unknown `provider` and multer limit errors (file too large, too many files) |
+| `unauthorized` | 401 | Not signed in, bad credentials, an invalid or revoked API key, or an anonymous call that would use an env key |
 | `forbidden` | 403 | An API key was used on a session-only route |
 | `not_found` | 404 | Unknown job id |
 | `conflict` | 409 | Email already registered |
@@ -49,12 +54,9 @@ The extraction routes (`/v1/tag`, `/v1/jobs`, `/v1/verify`) accept:
 
 | Input | Where | Notes |
 |---|---|---|
-| `provider` | multipart field, JSON body, or `?provider=` | `anthropic` \| `openai` \| `gemini` \| `mock`. Default: the first provider with an env key, otherwise `mock` |
+| `provider` | multipart field, JSON body, or `?provider=` | `anthropic` \| `openai` \| `gemini` \| `mock`. Default: the first provider with an env key, otherwise `mock`. Unknown → `400` |
 | `model` | multipart field, JSON body, or `?model=` | Any model id the vendor accepts. Default: the provider's `defaultModel` |
 | `x-provider-key` | header | A one-off vendor key. It overrides stored and env keys and is never persisted |
-
-An unknown `provider` throws and returns `500 internal_error`. See
-[known-issues.md](known-issues.md).
 
 ---
 
@@ -86,12 +88,12 @@ Liveness, and which providers can run for **this caller**.
 }
 ```
 
-- `ready`: an env key exists **or** the caller has a stored BYOK key for this provider.
+- `ready`: usable **by this caller**: an env key the caller may use (see the
+  env-key rule), or a stored BYOK key.
 - `source`: `env`, `byok` or `null`. `env` wins when both exist.
 - `key_storage`: whether `MASTER_KEY` is set.
 - `inference`: at least one non-mock provider is ready.
-- `model` is a fixed constant (`MODEL_ID` in taxonomy.ts), not the model a run
-  will actually use.
+- `model`: the default provider's default model.
 
 ### `GET /v1/taxonomy` · public
 
@@ -222,6 +224,7 @@ It spends one small model call. It uses the same `provider`, `model` and
 | Works | 200 | `{ "ok": true, "provider": "openai" }` |
 | Rejected or unreachable | 200 | `{ "ok": false, "provider": "openai", "error": "OpenAI GPT rejected that key." }` |
 | No key at all | 400 | `{ "ok": false, "error": "No key stored for OpenAI GPT." }` |
+| Anonymous, env key only | 400 | `{ "ok": false, "error": "Sign in to check OpenAI GPT." }` |
 
 A failure is classed as a key rejection when its message matches
 `/401|403|authentication|invalid.*key|unauthor|permission/i`.
@@ -357,8 +360,9 @@ Field notes:
   `packaging`, `swatch_only`, `multi_product`, `low_resolution`) means the
   model gated the image. It adds nothing to the merge.
 
-Errors: `400` for no files or a multer limit · `503 missing_credentials` ·
-`500` for an unknown provider or another unhandled error.
+Errors: `400` for no files, a multer limit or an unknown provider · `401` for
+an anonymous call that would use an env key · `503 missing_credentials` ·
+`500` for an unhandled error.
 
 ### `POST /v1/jobs` · public · multipart
 
@@ -368,7 +372,8 @@ Same input as `/v1/tag`. Returns right away:
 202 { "job_id": "job_1a2b3c4d5e6f", "status": "queued", "total_images": 3 }
 ```
 
-Jobs run with concurrency 2 per product.
+Jobs run with concurrency 2 per product. Each job belongs to its creator (a
+user id, or anonymous).
 
 ### `GET /v1/jobs/:id` · public
 
@@ -384,8 +389,8 @@ Jobs run with concurrency 2 per product.
 ```
 
 `status` is one of `queued`, `running`, `completed` or `failed`. `error`
-appears only when the status is `failed`. `404` once the job is unknown or
-has expired (1 hour after creation).
+appears only when the status is `failed`. `404` when the job is unknown, has
+expired (1 hour after creation), or belongs to another caller.
 
 Polling example:
 
@@ -397,8 +402,8 @@ curl -s localhost:4000/v1/jobs/$JOB | jq .products
 
 ### `GET /v1/jobs` · public
 
-The 25 most recent jobs **from all callers**. Jobs are not scoped to a user,
-see [known-issues.md](known-issues.md).
+The caller's 25 most recent jobs. Anonymous callers see anonymous jobs only
+when `MASTER_KEY` is unset; otherwise they get an empty list.
 
 ```json
 { "jobs": [{ "job_id": "…", "status": "completed", "created_at": "…", "processed_images": 3, "total_images": 3 }] }

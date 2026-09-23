@@ -96,10 +96,8 @@ TagResponse
      └─ summary: ProductSummary
 ```
 
-> **Known mismatch:** `Attribute.values` is typed as
-> `{ value, display }[]`, but the server sends `string[]`. Until this is fixed,
-> read multi-valued attributes from `attr.display`, or treat `values` as
-> strings. `toRows()` is affected. See [known-issues.md](known-issues.md).
+Multi-valued attributes carry `values: string[]` (taxonomy ids) and
+`display`, the display names joined by `", "`.
 
 ## Helpers
 
@@ -109,7 +107,7 @@ import { toRows, needsReview, collectAttributes } from '@hanger/sdk';
 
 | Helper | Returns |
 |---|---|
-| `toRows(res)` | `AttributeRow[]`, one flat row per attribute: `{ product, garment, attribute, value, confidence, status, evidenceImage }`. `product` is the product **name** (the stem) |
+| `toRows(res)` | `AttributeRow[]`, one flat row per attribute: `{ product, garment, attribute, value, confidence, status, evidenceImage }`. `product` is the product **name** (the stem). `value` is the display text, joined by `", "` for multi-valued attributes |
 | `needsReview(res)` | `toRows(res)` minus `auto_accept`, i.e. `needs_review` **and** `abstain` |
 | `collectAttributes(res)` | `{ product, garment, attribute }[]` with the full objects kept |
 
@@ -142,6 +140,9 @@ HangerError (status, type, requestId?)
 
 Any other non-2xx response becomes a plain `HangerError` with the server's
 `error.type` (for example `forbidden` or `internal_error`).
+
+`AuthenticationError` also covers anonymous calls (no `apiKey`) that would use
+the server's env provider key when the server has accounts enabled.
 
 ## Retries and timeouts
 

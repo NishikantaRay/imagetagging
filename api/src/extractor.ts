@@ -1,4 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk';
 import { applicableTo } from './schema.js';
 import {
   GARMENT_ATTRIBUTES, classify, displayOf,
@@ -30,22 +29,6 @@ export interface ImageExtraction {
   garments: ExtractedGarment[];
   usage: { inputTokens: number; outputTokens: number };
 }
-
-const MEDIA_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
-
-const SYSTEM = `You are a catalog enrichment engine for apparel e-commerce. You extract structured, \
-taxonomy-constrained attributes from product photography.
-
-Rules:
-- Detect every distinct garment worn or shown. Give each a tight normalized bounding box.
-- Only return attributes that apply to that garment's category. Never return a neckline for trousers.
-- Values must come from the provided enums. You cannot invent values.
-- Confidence must be calibrated, not flattering. If a view does not show an attribute \
-(a front shot cannot show the back neckline), either omit the attribute or give it low confidence. \
-A wrong attribute is more expensive than a missing one, because it poisons catalog search.
-- Omit an attribute entirely rather than guessing.
-- If the image is a size chart, packaging shot, swatch crop, or a lifestyle scene with several \
-different products, set image_quality.usable to false and return no garments.`;
 
 interface RawAttribute { value: string | string[]; confidence: number }
 interface RawGarment {

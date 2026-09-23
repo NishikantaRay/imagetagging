@@ -1,33 +1,37 @@
 # Known issues and gaps
 
-Found while writing these docs (2026-09-23). Each entry links to the code
-involved.
+Each entry links to the code involved. Last reviewed 2026-09-23.
 
-## Bugs
+## Open bugs
 
 | # | Issue | Where | Effect |
 |---|---|---|---|
-| 1 | SDK types multi-valued `values` as `{ value, display }[]`, but the server sends `string[]` | [sdk/src/types.ts](../sdk/src/types.ts) `Attribute.values`; [sdk/src/helpers.ts](../sdk/src/helpers.ts) `toRows` | `toRows()` gives `"undefined; undefined"` for multi-valued attributes such as `detailing`. Fix either side; the web client already treats them as strings |
-| 2 | An unknown `provider` returns `500 internal_error` instead of `400` | `resolve()` → `getProvider()` throws, in [api/src/server.ts](../api/src/server.ts) | A misleading status for a client error |
-| 3 | `/health.model` is the constant `MODEL_ID` (`claude-opus-5`) whatever the default provider is | [api/src/taxonomy.ts](../api/src/taxonomy.ts) | It says Claude even when the default provider is OpenAI or mock |
-| 4 | `mergeLocalInto()` is never called | [web/src/lib/localSchema.ts](../web/src/lib/localSchema.ts) | Field edits made while signed out never reach the server after sign-in |
-| 5 | The console's multi-value adapter hardcodes `cap: 3` | `toAggregated()` in [web/src/lib/apiClient.ts](../web/src/lib/apiClient.ts) | Custom multi fields with another cap are shown with the wrong cap |
-| 6 | A retried `tag()` in the SDK can double-bill | [sdk/src/client.ts](../sdk/src/client.ts) | A 5xx after partial work is retried in full |
+| 1 | A retried `tag()` in the SDK can double-bill | [sdk/src/client.ts](../sdk/src/client.ts) | A 5xx after partial work is retried in full |
+| 2 | Pushing signed-out field edits at sign-in ignores validation errors | `onDone` in [web/src/components/DemoPanel.tsx](../web/src/components/DemoPanel.tsx) | If the local fields are invalid, the account silently keeps its old schema |
+| 3 | Accepted media types are not checked | [api/src/server.ts](../api/src/server.ts) | The uploaded MIME type goes straight to the vendor, so an unsupported format fails per image instead of with a 400 |
 
-## Dead code and drift
+## Fixed on 2026-09-23
 
-- [api/src/extractor.ts](../api/src/extractor.ts) imports `Anthropic` and
-  defines `SYSTEM` and `MEDIA_TYPES`, none of which are used. The live prompt
-  is `DEFAULT_PROMPT` in `providers/prompt.ts`. Accepted media types are not
-  checked; the uploaded MIME type is passed straight to the vendor.
+- SDK `Attribute.values` is now `string[]`, matching the server, and
+  `toRows()` uses `display`. It had been emitting `"undefined; undefined"`.
+  **Breaking:** the exported `AttributeValue` type was removed.
+- An unknown `provider` returns `400 invalid_request` (it was a 500).
+- `/health.model` reports the default provider's default model. The unused
+  `MODEL_ID` constant was removed.
+- With `MASTER_KEY` set, anonymous callers can't use the server's env keys.
+- Jobs are scoped to their creator.
+- Signed-out field edits are saved to the account at sign-in.
+- Dead code removed from `extractor.ts`.
+- `sdk/node_modules/` is no longer tracked, and `node_modules/` and `.attic/`
+  are in the root `.gitignore`.
+
+## Drift
+
 - The taxonomy is duplicated in `api/src/taxonomy.ts`, `web/src/lib/taxonomy.ts`
   and `demo/app.js`. See the checklist in
   [taxonomy-and-fields.md](taxonomy-and-fields.md#changing-the-built-in-taxonomy).
 - `JobStatus` includes `canceled`, but there is no cancel endpoint.
-- `sdk/dist/` and `sdk/node_modules/` are committed. `node_modules` should be
-  ignored; decide whether `dist/` is published from git or built in CI.
-- [web/README.md](../web/README.md) was create-next-app boilerplate (it has
-  now been replaced).
+- `sdk/dist/` is committed. Decide whether it is published from git or built in CI.
 
 ## Spec features not yet built
 
@@ -44,7 +48,7 @@ Against [FEATURES.md](../FEATURES.md):
 | §2.7 Review queue, persisted corrections | Corrections are held in the console per run and exported, not stored |
 | §2.8 Cascade and cheap heads, §2.9 embeddings | Not built. Every image goes to a VLM |
 | §3.3 Webhooks, §3.5 integrations | Not built |
-| §4 Multi-tenancy, rate limits, retention | Per-user scoping only. See [security.md](security.md) |
+| §4 Multi-tenancy, rate limits, retention | Per-user scoping of keys, schemas and jobs only. See [security.md](security.md) |
 
 ## Testing
 

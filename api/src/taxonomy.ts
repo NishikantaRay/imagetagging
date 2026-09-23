@@ -2,7 +2,6 @@
  *  Values are ids, never free text, so output merges with existing catalog data. */
 
 export const TAXONOMY_VERSION = 'apparel-v1.4.2';
-export const MODEL_ID = 'claude-opus-5';
 
 export type AttributeId =
   | 'silhouette' | 'neckline' | 'sleeve_length' | 'sleeve_style' | 'length'

@@ -11,16 +11,13 @@ export interface BoundingBox {
     readonly w: number;
     readonly h: number;
 }
-export interface AttributeValue {
-    readonly value: string;
-    readonly display: string;
-}
 export interface Attribute {
     readonly attribute: string;
     /** Present on single-valued attributes. */
     readonly value?: string;
-    /** Present on multi-valued attributes. */
-    readonly values?: readonly AttributeValue[];
+    /** Present on multi-valued attributes: taxonomy ids, e.g. `['pockets', 'pleats']`.
+     *  `display` holds the joined display names. */
+    readonly values?: readonly string[];
     readonly display: string;
     /** Calibrated 0–1. Compare against your thresholds, not a fixed number. */
     readonly confidence: number;

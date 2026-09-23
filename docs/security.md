@@ -42,20 +42,21 @@ users from the operator.** Tell users this before they store keys, or use
 These are acceptable for a local prototype and must be fixed before exposing
 the API publicly:
 
-1. **Anonymous tagging spends the operator's env keys.** `/v1/tag`,
-   `/v1/jobs` and `/v1/verify` are public. With an env key set, anyone who can
-   reach the port can run paid inference. Put the API behind a network
-   boundary, or require auth on these routes.
-2. **Jobs are not tenant-scoped.** `GET /v1/jobs` lists every caller's jobs,
-   and `GET /v1/jobs/:id` returns any job's results to anyone who has the id.
-   Ids are 12 hex characters from a UUID, which are hard to guess but still a
-   bearer secret.
+1. **Without `MASTER_KEY`, env keys are open.** With `MASTER_KEY` set,
+   anonymous callers can't spend the operator's env keys: they need to sign
+   in, use `mock`, or bring `x-provider-key`. Without it, anyone who can reach
+   the port can run paid inference. Don't expose a server with no
+   `MASTER_KEY` and env keys set.
+2. **Anonymous jobs share one owner.** Jobs are scoped to their creator, but
+   all anonymous callers count as the same owner, so an anonymous job id works
+   for any anonymous caller. The id (12 hex characters from a UUID) is hard to
+   guess but is still a bearer secret.
 3. **No rate limiting.** This applies to login (brute force), registration
    and tagging. The spec calls for per-key quotas (§4).
 4. **No CSRF token.** The API relies on `sameSite=lax`. A cross-site page
    *can* send multipart posts to `/v1/tag` and `/v1/jobs` without a preflight,
    but the browser doesn't attach a lax cookie to them, so they run
-   anonymously (see gap 1) and never as the victim. Keep the cookie `lax` or
+   anonymously and never as the victim. Keep the cookie `lax` or
    stricter. Loosening it to `none` would need a CSRF token.
 5. **`CORS_ORIGIN` unset reflects any origin, with credentials.** Always set
    it outside local development.

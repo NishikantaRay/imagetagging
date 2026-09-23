@@ -37,7 +37,8 @@ created on first write with mode `0600`.
 | Register / login | `503 configuration_error` | Works |
 | Bearer / cookie auth | Ignored, everyone is anonymous | Enforced |
 | BYOK `/v1/keys` | `503` | Works |
-| Provider keys | Env vars or `x-provider-key` only | + per-user stored keys |
+| Provider keys | Env vars (open to everyone) or `x-provider-key` | Env vars for signed-in callers only, per-user stored keys, or `x-provider-key` |
+| Jobs listing | Everyone sees the anonymous jobs | Each caller sees their own |
 | Fields | Defaults only | Per-user `/v1/schema` |
 
 > **Rotating `MASTER_KEY`** invalidates every session, and stored BYOK keys

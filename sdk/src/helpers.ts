@@ -21,9 +21,8 @@ export function toRows(response: TagResponse): AttributeRow[] {
           product: product.name,
           garment: garment.label,
           attribute: attr.attribute,
-          value: attr.values
-            ? attr.values.map((v) => v.display).join('; ')
-            : attr.display,
+          // For multi-valued attributes the server already joins the display names.
+          value: attr.display,
           confidence: attr.confidence,
           status: attr.status,
           evidenceImage: attr.evidenceImageId,

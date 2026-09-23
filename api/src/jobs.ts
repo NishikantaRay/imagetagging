@@ -13,6 +13,8 @@ export interface ProductResult {
 
 export interface Job {
   id: string;
+  /** Creator's user id, or null for an anonymous run. Never returned. */
+  owner: string | null;
   status: JobStatus;
   created_at: string;
   updated_at: string;
@@ -31,10 +33,11 @@ class JobStore {
   /** Jobs expire so a long-lived process doesn't grow without bound. */
   private readonly ttlMs = 60 * 60 * 1000;
 
-  create(totalImages: number): Job {
+  create(totalImages: number, owner: string | null): Job {
     const now = new Date().toISOString();
     const job: Job = {
       id: `job_${randomUUID().slice(0, 12)}`,
+      owner,
       status: 'queued',
       created_at: now,
       updated_at: now,
@@ -60,8 +63,9 @@ class JobStore {
     return job;
   }
 
-  list(limit = 25): Job[] {
+  list(owner: string | null, limit = 25): Job[] {
     return [...this.jobs.values()]
+      .filter((j) => j.owner === owner)
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .slice(0, limit);
   }

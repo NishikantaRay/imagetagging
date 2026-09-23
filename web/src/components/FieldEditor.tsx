@@ -7,7 +7,7 @@ import {
   type FieldDef, type UserSchema,
 } from '@/lib/apiClient';
 import { FIELD_TEMPLATES, templateToField } from '@/lib/fieldTemplates';
-import { readLocalSchema, writeLocalSchema } from '@/lib/localSchema';
+import { mergeLocalInto, readLocalSchema, writeLocalSchema } from '@/lib/localSchema';
 import { DEFAULT_FIELDS } from '@/lib/defaultFields';
 
 const slug = (s: string) =>
@@ -39,11 +39,8 @@ export function FieldEditor({ onClose, signedIn, onSaved }: {
 
   useEffect(() => {
     if (signedIn) {
-      void getSchema().then((s) => {
-        // Local edits made before signing in win, so nothing is lost.
-        const local = readLocalSchema();
-        hydrate(local && s ? { ...s, fields: local.fields, prompt: local.prompt } : s);
-      });
+      // Local edits made before signing in win, so nothing is lost.
+      void getSchema().then((s) => hydrate(s && mergeLocalInto(s)));
       return;
     }
     const local = readLocalSchema();

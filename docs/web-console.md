@@ -90,10 +90,9 @@ Do not present Demo-mode values (other than colour) as model output.
 | Field editor + prompt, with templates | `FieldEditor` | `/v1/schema` |
 
 **Signed-out field edits** are saved in `localStorage` (`ce-schema`) and used
-by the in-browser engine. `lib/localSchema.ts` has a `mergeLocalInto()` helper
-meant to carry those edits into the server schema at sign-in, but nothing
-calls it yet, so today they stay browser-only (see
-[known-issues.md](known-issues.md)).
+by the in-browser engine. At sign-in they are saved as the account's schema
+(`PUT /v1/schema`), so server runs use them too. A save that fails validation
+is silently skipped.
 
 The theme (light/dark/system) is saved under `ce-theme`. An inline script
 applies it before hydration so the page doesn't flash.
