@@ -1,7 +1,7 @@
 # SDK reference — `@hanger/sdk`
 
 Source: [sdk/src/](../sdk/src/). This page is the full reference. For a short
-tour, see [sdk/README.md](../sdk/README.md). Version **0.2.0**; changes are
+tour, see [sdk/README.md](../sdk/README.md). Version **0.2.1**; changes are
 listed in [sdk/CHANGELOG.md](../sdk/CHANGELOG.md).
 
 ## All methods at a glance
@@ -62,14 +62,15 @@ interface TagOptions {
   model?: string;
   setId?: string;    // append to this saved set
   setName?: string;  // name for a new set (ignored with setId)
-  save?: boolean;    // false = don't save
+  save?: boolean;    // true = save to a new set; false = never save
   signal?: AbortSignal;
 }
 ```
 
-With an `apiKey`, results are **saved by default** to a new set, which
-`res.set` identifies. Pass `setId` to keep adding to one set across calls, or
-`save: false` for throwaway runs.
+With an `apiKey`, results are saved only when you ask: pass `setId` to keep
+adding to one set, `setName` to start a named one, or `save: true` for a new
+set with a default name. `res.set` identifies it, and is `null` otherwise.
+(Before 0.2.1 the server saved every signed-in call by default.)
 
 Content types guessed from the extension: `jpg`/`jpeg` → `image/jpeg`, `png`,
 `webp`, `gif`. Anything else is sent as `application/octet-stream`, which the
@@ -299,15 +300,18 @@ the server's env provider key when the server has accounts enabled.
 
 ## Retries and timeouts
 
-- A retry happens on HTTP **429** and **5xx**, and on network errors or timeouts.
+- Reads and other safe calls retry on HTTP **429** and **5xx**, and on network
+  errors or timeouts.
+- `tag()` retries **only on 429**. The server rejects a rate-limited request
+  before doing any work; after a 5xx or a timeout it may already have run (and
+  billed) some images, so the error is thrown instead.
 - Backoff is `500ms × 2^attempt`: 0.5 s, then 1 s.
 - 4xx responses other than 429 are thrown at once.
 - `timeout` applies to **each attempt**. With the defaults, the worst case is
   about 3 × 120 s plus backoff.
 - If **your** `signal` aborts, the SDK rethrows the abort error without retrying.
 
-> `tag()` is not idempotent server-side. A retried 5xx can bill the model
-> calls a second time. `submitJob()` is never retried for the same reason.
+> `submitJob()` is never retried, because a retry could start a second job.
 
 ## Examples
 

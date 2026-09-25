@@ -2,16 +2,19 @@
 
 ## API (`api/`)
 
-The API reads `process.env` directly and **does not load `.env` files by
-itself**. Export the variables in your shell, or start the API with Node's
-env-file flag:
+At startup the API loads `api/.env` if it exists ([api/src/env.ts](../api/src/env.ts),
+using Node's `process.loadEnvFile`). Variables already set in the real
+environment win over the file. The file is optional; exporting the variables
+in your shell works as well.
 
 ```bash
 cd api
-cp .env.example .env
-node --env-file=.env --import tsx src/server.ts      # dev, one-off
-# or: export $(grep -v '^#' .env | xargs) && npm run dev
+cp .env.example .env     # every key starts empty; fill in the ones you use
+npm run dev
 ```
+
+An empty provider key (`ANTHROPIC_API_KEY=`) counts as unset, so that
+provider is disabled rather than called with a blank key.
 
 | Variable | Default | Purpose |
 |---|---|---|

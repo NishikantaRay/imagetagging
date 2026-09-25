@@ -70,10 +70,13 @@ class JobStore {
       .slice(0, limit);
   }
 
+  /** Expiry counts from the last update, and never drops a job that is still
+   *  queued or running: its worker would lose its progress record mid-run. */
   private sweep(): void {
     const cutoff = Date.now() - this.ttlMs;
     for (const [id, job] of this.jobs) {
-      if (new Date(job.created_at).getTime() < cutoff) this.jobs.delete(id);
+      if (job.status === 'queued' || job.status === 'running') continue;
+      if (new Date(job.updated_at).getTime() < cutoff) this.jobs.delete(id);
     }
   }
 }

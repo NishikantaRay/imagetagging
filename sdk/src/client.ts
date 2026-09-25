@@ -26,7 +26,8 @@ export interface TagOptions {
   setId?: string;
   /** Name for a new set. Ignored when `setId` is given. */
   setName?: string;
-  /** Results are saved to a set by default; pass false to skip saving. */
+  /** With an API key, results are saved only when you pass `setId`,
+   *  `setName` or `save: true`. `save: false` never saves. */
   save?: boolean;
   signal?: AbortSignal;
 }
@@ -41,6 +42,16 @@ const guessType = (filename: string): string =>
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** `process` is undefined in browsers and some edge runtimes. */
+const env = (name: string): string | undefined =>
+  typeof process !== 'undefined' ? process.env?.[name] : undefined;
+
+/** How a request may be retried. `all` retries 429, 5xx and connection
+ *  errors. `rate-limit` retries only a 429, which the server sends before
+ *  doing any work: use it for billed calls, where a retry after a 5xx or a
+ *  timeout could run (and bill) the same images twice. */
+type RetryPolicy = 'all' | 'rate-limit' | 'none';
+
 export class Hanger {
   readonly baseUrl: string;
   private readonly apiKey: string | undefined;
@@ -49,9 +60,9 @@ export class Hanger {
   private readonly doFetch: typeof globalThis.fetch;
 
   constructor(options: HangerOptions = {}) {
-    this.apiKey = options.apiKey ?? process.env.HANGER_API_KEY;
+    this.apiKey = options.apiKey ?? env('HANGER_API_KEY');
     this.baseUrl = (options.baseUrl
-      ?? process.env.HANGER_BASE_URL
+      ?? env('HANGER_BASE_URL')
       ?? 'http://localhost:4000').replace(/\/+$/, '');
     this.timeout = options.timeout ?? 120_000;
     this.maxRetries = options.maxRetries ?? 2;
@@ -65,18 +76,21 @@ export class Hanger {
   }
 
   /** Tag one or more products. Images are grouped into products by filename
-   *  stem, so `SKU_front.jpg` and `SKU_back.jpg` merge into one result. */
+   *  stem, so `SKU_front.jpg` and `SKU_back.jpg` merge into one result.
+   *  Retried only on a 429: after a 5xx or a timeout the server may already
+   *  have run (and billed) some of the images. */
   async tag(images: readonly ImageInput[], options: TagOptions = {}): Promise<TagResponse> {
     const { form, query } = this.upload('tag', images, options);
-    return this.request<TagResponse>('POST', `/v1/tag${query}`, { body: form, signal: options.signal });
+    return this.request<TagResponse>('POST', `/v1/tag${query}`, { body: form, signal: options.signal, retry: 'rate-limit' });
   }
 
   /** Start a batch job and return at once. Poll with `getJob()` or use
-   *  `waitForJob()`. With an API key, each finished product is saved to the
-   *  job's set as it completes. Not retried: a retry could start a second job. */
+   *  `waitForJob()`. When saving (see `TagOptions.save`), each finished
+   *  product is saved to the job's set as it completes. Not retried: a retry
+   *  could start a second job. */
   async submitJob(images: readonly ImageInput[], options: TagOptions = {}): Promise<SubmittedJob> {
     const { form, query } = this.upload('submitJob', images, options);
-    return this.request<SubmittedJob>('POST', `/v1/jobs${query}`, { body: form, signal: options.signal, retry: false });
+    return this.request<SubmittedJob>('POST', `/v1/jobs${query}`, { body: form, signal: options.signal, retry: 'none' });
   }
 
   /** Status, progress, token usage, and the products finished so far. */
@@ -146,7 +160,7 @@ export class Hanger {
     if (options.model) query.set('model', options.model);
     if (options.setId) query.set('set_id', options.setId);
     if (options.setName) query.set('set_name', options.setName);
-    if (options.save === false) query.set('save', 'false');
+    if (options.save !== undefined) query.set('save', String(options.save));
     return { form, query: query.size ? `?${query}` : '' };
   }
 
@@ -229,9 +243,10 @@ export class Hanger {
   private async request<T>(
     method: string,
     path: string,
-    init: { body?: BodyInit; json?: unknown; signal?: AbortSignal; retry?: boolean; binary?: boolean } = {},
+    init: { body?: BodyInit; json?: unknown; signal?: AbortSignal; retry?: RetryPolicy; binary?: boolean } = {},
   ): Promise<T> {
-    const maxRetries = init.retry === false ? 0 : this.maxRetries;
+    const policy = init.retry ?? 'all';
+    const maxRetries = policy === 'none' ? 0 : this.maxRetries;
     const headers: Record<string, string> = {};
     if (this.apiKey) headers.authorization = `Bearer ${this.apiKey}`;
     let payload = init.body;
@@ -267,7 +282,8 @@ export class Hanger {
         }
 
         // Retry only what might succeed on a second try.
-        const retryable = response.status === 429 || response.status >= 500;
+        const retryable = response.status === 429
+          || (policy === 'all' && response.status >= 500);
         if (retryable && attempt < maxRetries) {
           await sleep(2 ** attempt * 500);
           continue;
@@ -279,11 +295,11 @@ export class Hanger {
       } catch (err) {
         // A caller's abort is intentional; surface it unchanged.
         if (init.signal?.aborted) throw err;
-        if (err instanceof Error && err.name === 'HangerError') throw err;
-        if (err && typeof err === 'object' && 'status' in err) throw err;
+        if (err instanceof HangerError) throw err;
 
         lastError = err;
-        if (attempt < maxRetries) {
+        // The request may have reached the server; only `all` retries it.
+        if (policy === 'all' && attempt < maxRetries) {
           await sleep(2 ** attempt * 500);
           continue;
         }

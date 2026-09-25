@@ -33,7 +33,7 @@ import { buildProduct } from '@/lib/product';
 import { registerFieldLabels } from '@/lib/taxonomy';
 import { MAX_IMAGES, MAX_PER_PRODUCT, useUploads } from '@/lib/useUploads';
 import { download, toCsv, toJson } from '@/lib/exportResults';
-import { readLocalSchema } from '@/lib/localSchema';
+import { clearLocalSchema, readLocalSchema } from '@/lib/localSchema';
 import { useMode } from '@/lib/useMode';
 import type { Detection, ImageResult, Product, UploadItem } from '@/lib/types';
 
@@ -59,7 +59,7 @@ interface Run {
 }
 
 export function DemoPanel() {
-  const { items, notice, addFiles, remove, clear, load, elementFor } = useUploads();
+  const { items, notice, addFiles, remove, clear, load, loadRemote, elementFor } = useUploads();
   const [pane, setPane] = useState<Pane>('tags');
   const [content, setContent] = useState<ContentState>({ edits: {}, approved: {} });
   const [contentSettings, setContentSettingsState] = useState<ContentSettings>(defaultSettings);
@@ -153,7 +153,7 @@ export function DemoPanel() {
     setRunning(true);
     setProgress({ done: 0, total: 0, label: 'Opening saved set' });
     try {
-      const opened = await openSet(id, load);
+      const opened = await openSet(id, loadRemote);
       const saved: Corrections = {};
       for (const c of opened.corrections) {
         saved[`${c.product_id}_${c.category}:${c.attribute}`] = { value: c.value, display: c.display };
@@ -169,7 +169,7 @@ export function DemoPanel() {
     } finally {
       setRunning(false);
     }
-  }, [load]);
+  }, [loadRemote]);
 
   const startOver = useCallback(() => {
     clear();
@@ -217,6 +217,12 @@ export function DemoPanel() {
   }, [mode, modeLoaded, health]);
 
   const extract = useCallback(async () => {
+    // Saved-set images live on the server; tagging them again would only add
+    // duplicate products to the set.
+    if (items.some((i) => i.remote)) {
+      setError('These images are already saved in a set. Start a new upload to tag more photos.');
+      return;
+    }
     setRunning(true);
     setRun(null);
     setError(null);
@@ -260,7 +266,13 @@ export function DemoPanel() {
         return;
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Tagging failed.');
+        // Real AI mode must never swap in made-up demo tags after a failure.
+        if (mode === 'real') { setRunning(false); return; }
       }
+    } else if (mode === 'real') {
+      setError('No AI provider is ready. Add a key in Settings, or switch to Demo mode.');
+      setRunning(false);
+      return;
     }
 
     // Demo: deterministic, in-browser, no network.
@@ -411,8 +423,14 @@ export function DemoPanel() {
           onDone={async () => {
             // Field edits made while signed out become the account's schema,
             // so server runs use them rather than the defaults.
+            // On failure the local copy is kept, so the field editor shows it
+            // and the user can fix it and save again.
             const local = readLocalSchema();
-            if (local) await saveSchema(local.fields, local.prompt);
+            if (local) {
+              const failed = await saveSchema(local.fields, local.prompt);
+              if (failed) setError(`Your field edits could not be saved to your account, so it still uses its previous fields. ${failed} Open Fields to fix and save them.`);
+              else clearLocalSchema();
+            }
             const h = await reloadHealth();
             setAuthOpen(false);
             // Signing in from the header shouldn't drag a demo user into
@@ -450,7 +468,10 @@ export function DemoPanel() {
       mode={mode}
       onMode={(m) => {
         setMode(m);
-        setRun(null);
+        // A saved set's images can't be re-tagged, so leave it entirely rather
+        // than dropping back to intake with them loaded.
+        if (run?.set) startOver();
+        else setRun(null);
         if (m === 'real') {
           if (!health?.user) setAuthOpen(true);
           else if (!health.providers.some((p) => p.ready && p.id !== 'mock')) setSetupOpen(true);
@@ -973,7 +994,7 @@ function Intake({ items, notice, dragging, fileRef, mode, providerLabel, setDrag
           Or try the sample catalog
         </button>
       ) : null}
-      <input ref={fileRef} type="file" accept="image/*" multiple className="hidden"
+      <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple className="hidden"
         onChange={(e) => { void addFiles(e.target.files ?? []); e.target.value = ''; }} />
 
       {notice ? (

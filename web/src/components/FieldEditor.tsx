@@ -7,7 +7,7 @@ import {
   type FieldDef, type UserSchema,
 } from '@/lib/apiClient';
 import { FIELD_TEMPLATES, templateToField } from '@/lib/fieldTemplates';
-import { mergeLocalInto, readLocalSchema, writeLocalSchema } from '@/lib/localSchema';
+import { clearLocalSchema, mergeLocalInto, readLocalSchema, writeLocalSchema } from '@/lib/localSchema';
 import { DEFAULT_FIELDS } from '@/lib/defaultFields';
 
 const slug = (s: string) =>
@@ -83,22 +83,20 @@ export function FieldEditor({ onClose, signedIn, onSaved }: {
     setError(null);
     const clean = prompt.trim() || null;
 
-    // Always keep a local copy, so the browser engine and a future sign-in
-    // both see the same field set.
-    writeLocalSchema(fields, clean);
-
     if (signedIn) {
       const message = await saveSchema(fields, clean);
       setBusy(false);
       if (message) { setError(message); return; }
+      // The account now holds these fields. A leftover signed-out copy would
+      // otherwise be merged over them the next time the editor opens.
+      clearLocalSchema();
     } else {
-      // Validate locally so signed-out users get the same guardrails.
-      const bad = fields.find((f) => f.enabled && f.values.length < 2);
+      // Validate locally with the server's rules, so the push at sign-in succeeds.
+      const problem = validateLocally(fields);
       setBusy(false);
-      if (bad) {
-        setError(`Field "${bad.label}" needs at least two allowed values.`);
-        return;
-      }
+      if (problem) { setError(problem); return; }
+      // Kept in the browser for the demo engine, and pushed to the account at sign-in.
+      writeLocalSchema(fields, clean);
     }
     onSaved?.(fields, clean);
     setSaved(true);
@@ -225,7 +223,14 @@ export function FieldEditor({ onClose, signedIn, onSaved }: {
 
         <footer className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3">
           <button type="button"
-            onClick={async () => { hydrate(await resetSchema()); setError(null); }}
+            onClick={async () => {
+              clearLocalSchema();
+              setError(null);
+              if (signedIn) { hydrate(await resetSchema()); return; }
+              // Signed out there is nothing on the server to reset.
+              hydrate({ ...(schema ?? { default_prompt: '', categories: [] }), fields: DEFAULT_FIELDS(), prompt: null });
+              onSaved?.(DEFAULT_FIELDS(), null);
+            }}
             className="rounded-lg border border-line px-3 py-1.5 text-[12px] text-ink-2 transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
             Reset to defaults
           </button>
@@ -351,4 +356,25 @@ function Labelled({ label, children }: { label: string; children: React.ReactNod
       {children}
     </label>
   );
+}
+
+const SLUG = /^[a-z][a-z0-9_]{1,39}$/;
+
+/** The server's field rules (api/src/schemaStore.ts validateFields), checked
+ *  in the browser for signed-out edits. Returns the first problem, or null. */
+function validateLocally(fields: readonly FieldDef[]): string | null {
+  if (fields.length === 0) return 'Keep at least one field enabled.';
+  if (fields.length > 40) return 'That is more than 40 fields; trim a few.';
+  const seen = new Set<string>();
+  for (const f of fields) {
+    if (!SLUG.test(f.id)) return `Field id "${f.id}" must be lowercase letters, digits or underscores.`;
+    if (seen.has(f.id)) return `Duplicate field id "${f.id}".`;
+    seen.add(f.id);
+    if (!f.label.trim()) return `Field "${f.id}" needs a label.`;
+    if (f.values.length < 2) return `Field "${f.label}" needs at least two allowed values.`;
+    if (f.values.length > 60) return `Field "${f.label}" has more than 60 values.`;
+    if (f.values.some((v) => !SLUG.test(v))) return `Values for "${f.label}" must be lowercase ids, e.g. "mid_weight".`;
+    if (new Set(f.values).size !== f.values.length) return `Field "${f.label}" has duplicate values.`;
+  }
+  return null;
 }

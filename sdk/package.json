@@ -1,6 +1,6 @@
 {
   "name": "@hanger/sdk",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Typed client for the Hanger attribute tagging API",
   "main": "dist/index.js",
   "scripts": {
@@ -13,12 +13,12 @@
   "license": "MIT",
   "type": "module",
   "types": "dist/index.d.ts",
-  "exports": [
-    {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     }
-  ],
+  },
   "devDependencies": {
     "@types/node": "^26.6.2",
     "typescript": "^7.0.2"

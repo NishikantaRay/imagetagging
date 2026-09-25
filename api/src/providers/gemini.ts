@@ -18,11 +18,12 @@ export class GeminiProvider implements VisionProvider {
   };
 
   isConfigured(): boolean {
-    return Boolean(process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY);
+    return Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
   }
 
   async extract({ buffer, mediaType, model, apiKey, fields, prompt }: ExtractRequest): Promise<ImageExtraction> {
-    const key = apiKey ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
+    // `||`, not `??`: an empty GEMINI_API_KEY= line must fall through to GOOGLE_API_KEY.
+    const key = apiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
     const client = new GoogleGenAI({ apiKey: key });
 
     const response = await client.models.generateContent({

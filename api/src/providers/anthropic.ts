@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { normalize, type ImageExtraction } from '../extractor.js';
-import { buildSchema } from '../schema.js';
+import { buildSchema, claudeSchema } from '../schema.js';
 import { USER_PROMPT, parseJson, systemPrompt } from './prompt.js';
 import type { ExtractRequest, ProviderInfo, VisionProvider } from './types.js';
 
@@ -26,7 +26,8 @@ export class AnthropicProvider implements VisionProvider {
     const client = new Anthropic(apiKey ? { apiKey } : {});
     const response = await client.messages.create({
       model: model ?? this.info.defaultModel,
-      max_tokens: 8000,
+      // Room for adaptive thinking as well as the JSON, so output isn't cut off.
+      max_tokens: 16000,
       system: [
         // Stable across a user's requests — cache it rather than re-billing.
         { type: 'text', text: systemPrompt(fields, prompt), cache_control: { type: 'ephemeral' } },
@@ -38,9 +39,11 @@ export class AnthropicProvider implements VisionProvider {
           { type: 'text', text: USER_PROMPT },
         ],
       }],
-      output_config: { format: { type: 'json_schema', schema: buildSchema(fields) } },
+      output_config: { format: { type: 'json_schema', schema: claudeSchema(buildSchema(fields)) } },
     });
 
+    if (response.stop_reason === 'refusal') throw new Error('Claude declined to process this image');
+    if (response.stop_reason === 'max_tokens') throw new Error('Claude ran out of output tokens before finishing');
     const block = response.content.find((b) => b.type === 'text');
     if (!block || block.type !== 'text') throw new Error('Claude returned no text block');
 

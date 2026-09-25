@@ -7,6 +7,9 @@ import type { UploadItem } from './types';
 /** A product is 3–8 images (§2.3); a batch carries several products. */
 export const MAX_PER_PRODUCT = 8;
 export const MAX_IMAGES = 24;
+/** What the API accepts per file; anything else fails the whole request. */
+const MAX_BYTES = 8 * 1024 * 1024;
+const ACCEPTED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 
 /** Decode a File into an <img> so we can read dimensions and sample pixels. */
 function loadImage(url: string): Promise<HTMLImageElement> {
@@ -34,11 +37,16 @@ export function useUploads() {
   }, []);
 
   const addFiles = useCallback(async (fileList: FileList | File[]) => {
-    const incoming = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
-    if (incoming.length === 0) return;
+    const images = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    const incoming = images.filter((f) => ACCEPTED_TYPES.has(f.type) && f.size <= MAX_BYTES);
+    const unsupported = images.length - incoming.length;
+    if (incoming.length === 0) {
+      if (unsupported) setNotice('Use JPEG, PNG, WebP or GIF images of 8 MB or less.');
+      return;
+    }
 
     setNotice(null);
-    let rejected = 0;
+    let rejected = unsupported;
 
     const room = MAX_IMAGES - countRef.current;
     if (room <= 0) {
@@ -71,7 +79,7 @@ export function useUploads() {
     }
 
     if (rejected > 0) {
-      setNotice(`${rejected} file${rejected > 1 ? 's were' : ' was'} skipped — unreadable, or past the ${MAX_IMAGES}-image cap.`);
+      setNotice(`${rejected} file${rejected > 1 ? 's were' : ' was'} skipped — not JPEG, PNG, WebP or GIF, over 8 MB, unreadable, or past the ${MAX_IMAGES}-image cap.`);
     }
     setItems((prev) => renumber([...prev, ...next]));
   }, []);
@@ -127,10 +135,29 @@ export function useUploads() {
     return list;
   }, []);
 
+  /** Show a saved set's images straight from the API. Nothing is downloaded
+   *  or decoded up front: the browser fetches each image when it is shown and
+   *  caches it, so opening a set of hundreds of images stays cheap. */
+  const loadRemote = useCallback((entries: ReadonlyArray<{ id: string; filename: string; url: string }>) => {
+    urls.current.forEach((u) => URL.revokeObjectURL(u));
+    urls.current.clear();
+    elements.current.clear();
+    const list: UploadItem[] = entries.map(({ id, filename, url }) => ({
+      id, url, remote: true,
+      file: new File([], filename),
+      hash: hashBytes(new TextEncoder().encode(id)),
+      width: 0, height: 0,
+    }));
+    countRef.current = list.length;
+    setItems(list);
+    setNotice(null);
+    return list;
+  }, []);
+
   const elementFor = useCallback(
     (item: UploadItem) => elements.current.get(item.url) ?? null, []);
 
-  return { items, notice, addFiles, remove, clear, load, elementFor };
+  return { items, notice, addFiles, remove, clear, load, loadRemote, elementFor };
 }
 
 /** Ids encode position, so they stay stable-looking after a removal. */

@@ -136,8 +136,11 @@ export function useKey(userId: string, provider: ProviderId): string | undefined
   if (!rec) return undefined;
   try {
     const plain = decrypt(rec);
-    rec.last_used_at = new Date().toISOString();
-    persist(file);
+    // At most once a minute, so concurrent requests don't keep rewriting the file.
+    if (!rec.last_used_at || Date.now() - Date.parse(rec.last_used_at) > 60_000) {
+      rec.last_used_at = new Date().toISOString();
+      persist(file);
+    }
     return plain;
   } catch {
     // Wrong MASTER_KEY or tampered file — fail closed rather than guess.

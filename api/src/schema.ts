@@ -110,3 +110,21 @@ export function valueBrief(fields: readonly FieldDef[]): string {
     .map((f) => `${f.id} (${f.cardinality}): ${f.values.join(', ')}`)
     .join('\n');
 }
+
+/** Claude's structured outputs reject numeric bounds and array length caps
+ *  (`minimum`, `maximum`, `maxItems`), and a raw `json_schema` sent through
+ *  `messages.create` is not cleaned up by the SDK. Strip them here. normalize()
+ *  already clamps confidences and boxes to 0-1 and caps multi-value lists, so
+ *  the result is unchanged. */
+const UNSUPPORTED_BY_CLAUDE = new Set(['minimum', 'maximum', 'maxItems']);
+
+export function claudeSchema(schema: unknown): Record<string, unknown> {
+  const strip = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(strip);
+    if (!node || typeof node !== 'object') return node;
+    return Object.fromEntries(Object.entries(node)
+      .filter(([k]) => !UNSUPPORTED_BY_CLAUDE.has(k))
+      .map(([k, v]) => [k, strip(v)]));
+  };
+  return strip(schema) as Record<string, unknown>;
+}

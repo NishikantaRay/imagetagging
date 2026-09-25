@@ -1,16 +1,56 @@
 # Known issues and gaps
 
-Each entry links to the code involved. Last reviewed 2026-09-23.
+Each entry links to the code involved. Last reviewed 2026-09-25.
 
 ## Open bugs
 
-| # | Issue | Where | Effect |
-|---|---|---|---|
-| 1 | A retried `tag()` in the SDK can double-bill | [sdk/src/client.ts](../sdk/src/client.ts) | A 5xx after partial work is retried in full |
-| 2 | Pushing signed-out field edits at sign-in ignores validation errors | `onDone` in [web/src/components/DemoPanel.tsx](../web/src/components/DemoPanel.tsx) | If the local fields are invalid, the account silently keeps its old schema |
-| 3 | Accepted media types are not checked | [api/src/server.ts](../api/src/server.ts) | The uploaded MIME type goes straight to the vendor, so an unsupported format fails per image instead of with a 400 |
-| 4 | Opening a very large set downloads every image at once | `openSet()` in [web/src/lib/apiClient.ts](../web/src/lib/apiClient.ts) | Fine for tens of images. Hundreds will be slow and memory-heavy, and need paging |
-| 5 | Signed-in SDK calls save by default | [api/src/server.ts](../api/src/server.ts) `saveTarget()` | Scripted runs pile up sets and image files unless they pass `save: false` or reuse a `setId` |
+None known. The product JSON of a saved set still arrives in one response,
+which is fine up to thousands of products.
+
+## Fixed on 2026-09-25
+
+- **Opening a large set downloaded every image first.** Saved images are now
+  shown straight from their API URLs (`loadRemote()` in `useUploads.ts`), so
+  the browser fetches each one only when it's displayed and caches it. Nothing
+  is held in page memory. Saved images can't be re-tagged.
+- Switching mode with a saved set open used to drop back to intake with the
+  set's images loaded, and **Tag** then added every product to the set again.
+  Switching mode now closes the set.
+
+- **Anthropic runs failed.** The JSON Schema sent to Claude used `minimum`,
+  `maximum` and `maxItems`, which structured outputs reject. They are now
+  stripped for Claude (`claudeSchema()` in `schema.ts`). `normalize()` already
+  clamps the same bounds. `max_tokens` was raised to 16000, and a refusal or a
+  truncated response now gives a clear per-image error.
+- **`.env` was never loaded**, although the quick start says to create one.
+  The API now loads `api/.env` at startup. `.env.example` had placeholder keys
+  (`sk-ant-...`) that would have switched every provider on with a fake key;
+  they are now empty.
+- The SDK's `tag()` no longer retries after a 5xx or a timeout, so a
+  partially finished run can't be billed twice. It still retries on 429.
+- Signing in with invalid signed-out field edits now shows the validation
+  error and keeps the edits, instead of silently keeping the old schema. The
+  field editor applies the server's rules to signed-out saves too.
+- Uploads other than JPEG, PNG, WebP or GIF get a `400` before any model is
+  called. The console filters them out, and files over 8 MB, at upload time.
+- API-key (SDK) runs are saved only when they ask (`set_id`, `set_name` or
+  `save=true`). Console runs still save by default.
+- Real AI mode no longer shows made-up demo tags after a failed API call, or
+  when no provider is ready. It shows the error instead.
+- **Reset to defaults** in the field editor did nothing while signed out.
+- Renaming a saved set: Enter could send the rename twice, and Escape could
+  still save it.
+- Two uploads with the same filename no longer get mixed up when mapping
+  results back to the images.
+- Running jobs are no longer removed after an hour. Expiry counts from the
+  last update, and skips jobs that are queued or running.
+- `GEMINI_API_KEY=` (empty) now falls through to `GOOGLE_API_KEY`.
+- BYOK keys are trimmed before the prefix check, and a non-text `api_key`
+  returns 400 instead of 500.
+- API keys and stored provider keys update `last_used_at` at most once a
+  minute, instead of rewriting the JSON file on every request.
+- SDK 0.2.1: works in browsers, and has a valid `exports` map and a complete
+  `Health` type. See [sdk/CHANGELOG.md](../sdk/CHANGELOG.md).
 
 ## Fixed on 2026-09-23
 

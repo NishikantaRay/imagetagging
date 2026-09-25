@@ -18,7 +18,7 @@ to its adapter.
 
 | Id | Env var(s) | Key prefix | Default model | Listed models | Structured output |
 |---|---|---|---|---|---|
-| `anthropic` | `ANTHROPIC_API_KEY` | `sk-ant-` | `claude-opus-5` | `claude-opus-5`, `claude-sonnet-5`, `claude-haiku-4-5` | `output_config.format` JSON Schema; system block cached |
+| `anthropic` | `ANTHROPIC_API_KEY` | `sk-ant-` | `claude-opus-5` | `claude-opus-5`, `claude-sonnet-5`, `claude-haiku-4-5` | `output_config.format` JSON Schema, minus `minimum`/`maximum`/`maxItems`, which Claude's structured outputs reject (`claudeSchema()` in `schema.ts`); system block cached |
 | `openai` | `OPENAI_API_KEY` | `sk-` | `gpt-4o` | `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` | `response_format: json_schema` with `strict: false` |
 | `gemini` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `AIza` | `gemini-2.5-flash` | `gemini-2.5-flash`, `gemini-2.5-pro` | `responseJsonSchema` + `responseMimeType: application/json` |
 | `mock` | none | — | `deterministic-v1` | `deterministic-v1` | n/a |

@@ -287,19 +287,23 @@ Synchronous: the request blocks until every image has been extracted.
 | `provider`, `model` | text | no |
 | `set_id` | text | no. Append the results to this saved set (signed in only; `404` if it isn't yours) |
 | `set_name` | text | no. Name for a new set (1–120 chars). Ignored when `set_id` is given |
-| `save` | text | no. `false` skips saving |
+| `save` | text | no. `false` skips saving. `true` saves an API-key run into a new default-named set |
 
 These can also go in the query string.
 
-**Saving.** A **signed-in** run (session or API key) is saved by default: into
-`set_id` if given, otherwise into a new set named `set_name`, or
-`Run YYYY-MM-DD HH:MM` if no name is given. Anonymous runs are never saved.
+**Saving.** A run signed in with the **session cookie** (the console) is saved
+by default: into `set_id` if given, otherwise into a new set named `set_name`,
+or `Run YYYY-MM-DD HH:MM` if no name is given. A run authenticated with an
+**API key** is saved only when it sends `set_id`, `set_name` or `save=true`, so
+scripted calls don't pile up sets. `save=false` always skips saving. Anonymous
+runs are never saved.
 Sending `set_id` or `set_name` without signing in returns `401`. A sync run is
 saved only after every product finishes, so a failed request leaves nothing
 behind. See [Saved result sets](#saved-result-sets).
 
-Accepted media types depend on the provider. JPEG, PNG, WebP and GIF are safe
-everywhere. The API passes the uploaded MIME type through unchanged.
+Accepted media types are JPEG, PNG, WebP and GIF, the formats every provider
+supports. Any other part's MIME type fails the whole request with
+`400 invalid_request` before any model is called.
 
 ```bash
 curl -X POST 'http://localhost:4000/v1/tag?provider=anthropic' \

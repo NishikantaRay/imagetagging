@@ -191,9 +191,11 @@ happen in the browser and are never saved.
   the default name is `Run <date time>`) or any existing set.
 - **Sets** (header button) lists every set with product and image counts and
   its auto-accept rate. From there you can open, rename or delete a set.
-- **Opening a set** downloads its images and loads them under their server
-  ids (`useUploads.load`, with no 24-image cap), then shows the products and
-  restores the corrections.
+- **Opening a set** loads its products and corrections, and points each image
+  at its API URL under its server id (`useUploads.loadRemote`, with no
+  24-image cap). Nothing is downloaded up front; the browser fetches an image
+  when it is shown. These images can't be re-tagged, and switching mode
+  closes the set.
 - **Corrections** on a saved run are written to the server as they happen
   (`PUT`/`DELETE /v1/sets/:id/corrections`), so review can stop and pick up
   later.
@@ -213,8 +215,10 @@ happen in the browser and are never saved.
 
 **Signed-out field edits** are saved in `localStorage` (`ce-schema`) and used
 by the in-browser engine. At sign-in they are saved as the account's schema
-(`PUT /v1/schema`), so server runs use them too. A save that fails validation
-is silently skipped.
+(`PUT /v1/schema`), so server runs use them too, and the local copy is cleared.
+If that save fails validation, the console shows the reason and keeps the
+local copy, which the field editor loads so it can be fixed and saved.
+Signed-in saves go straight to the account and don't touch `localStorage`.
 
 The theme (light/dark/system) is saved under `ce-theme`. An inline script
 applies it before hydration so the page doesn't flash.

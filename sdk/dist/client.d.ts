@@ -20,7 +20,8 @@ export interface TagOptions {
     setId?: string;
     /** Name for a new set. Ignored when `setId` is given. */
     setName?: string;
-    /** Results are saved to a set by default; pass false to skip saving. */
+    /** With an API key, results are saved only when you pass `setId`,
+     *  `setName` or `save: true`. `save: false` never saves. */
     save?: boolean;
     signal?: AbortSignal;
 }
@@ -32,11 +33,14 @@ export declare class Hanger {
     private readonly doFetch;
     constructor(options?: HangerOptions);
     /** Tag one or more products. Images are grouped into products by filename
-     *  stem, so `SKU_front.jpg` and `SKU_back.jpg` merge into one result. */
+     *  stem, so `SKU_front.jpg` and `SKU_back.jpg` merge into one result.
+     *  Retried only on a 429: after a 5xx or a timeout the server may already
+     *  have run (and billed) some of the images. */
     tag(images: readonly ImageInput[], options?: TagOptions): Promise<TagResponse>;
     /** Start a batch job and return at once. Poll with `getJob()` or use
-     *  `waitForJob()`. With an API key, each finished product is saved to the
-     *  job's set as it completes. Not retried: a retry could start a second job. */
+     *  `waitForJob()`. When saving (see `TagOptions.save`), each finished
+     *  product is saved to the job's set as it completes. Not retried: a retry
+     *  could start a second job. */
     submitJob(images: readonly ImageInput[], options?: TagOptions): Promise<SubmittedJob>;
     /** Status, progress, token usage, and the products finished so far. */
     getJob(id: string, signal?: AbortSignal): Promise<Job>;

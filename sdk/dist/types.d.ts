@@ -72,7 +72,7 @@ export interface TagResponse {
     readonly model: string;
     readonly generated_at: string;
     readonly latency_ms: number;
-    /** The set the results were saved to; null when not saved (anonymous or `save: false`). */
+    /** The set the results were saved to; null when not saved (no set requested, anonymous, or `save: false`). */
     readonly set: {
         readonly id: string;
         readonly name: string;
@@ -145,15 +145,32 @@ export interface Health {
     readonly model: string;
     readonly taxonomy_version: string;
     readonly default_provider: ProviderId;
+    /** False when the server has no MASTER_KEY: no accounts or stored keys. */
+    readonly key_storage: boolean;
+    /** The caller's account, or null when anonymous. */
+    readonly user: {
+        readonly id: string;
+        readonly email: string;
+        readonly name: string;
+        readonly created_at: string;
+    } | null;
     readonly providers: ReadonlyArray<{
         readonly id: ProviderId;
         readonly label: string;
-        readonly ready: boolean;
+        readonly keyUrl?: string;
+        readonly keyPrefix?: string;
         readonly models: ReadonlyArray<{
-            id: string;
-            label: string;
+            readonly id: string;
+            readonly label: string;
         }>;
+        readonly defaultModel: string;
+        /** Usable by this caller right now. */
+        readonly ready: boolean;
+        /** Where the usable key comes from: the server's env, or your stored key. */
+        readonly source: 'env' | 'byok' | null;
     }>;
+    /** True when at least one real (non-mock) provider is ready. */
+    readonly inference: boolean;
 }
 /** An image to tag. Accepts anything Node or the browser can produce. */
 export interface ImageInput {
@@ -168,7 +185,7 @@ export interface SubmittedJob {
     readonly job_id: string;
     readonly status: JobStatus;
     readonly total_images: number;
-    /** The set results are saved to; null for anonymous or `save: false`. */
+    /** The set results are saved to; null when not saved (no set requested, anonymous, or `save: false`). */
     readonly set: {
         readonly id: string;
         readonly name: string;

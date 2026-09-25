@@ -211,12 +211,15 @@ export async function tagImages(
   }
   const body = (await res.json()) as WireResponse;
 
-  // The server assigns its own image ids; map them back onto our uploads by filename.
-  const byName = new Map(items.map((i) => [i.file.name, i]));
+  // The server assigns its own image ids; map them back onto our uploads by
+  // filename. Two uploads can share a name (same file from two folders), and
+  // the server keeps upload order within a name, so match them in order.
+  const byName = new Map<string, UploadItem[]>();
+  for (const it of items) byName.set(it.file.name, [...(byName.get(it.file.name) ?? []), it]);
   const idMap = new Map<string, string>();
   for (const p of body.products) {
     for (const img of p.images) {
-      const local = byName.get(img.filename);
+      const local = byName.get(img.filename)?.shift();
       if (local) idMap.set(img.image_id, local.id);
     }
   }
@@ -489,35 +492,31 @@ export async function deleteSet(id: string): Promise<void> {
 export interface OpenedSet {
   set: SetRef;
   run: Omit<ApiRun, 'set'>;
-  /** The images as local files, keyed by their server image id. */
-  files: Array<{ id: string; file: File }>;
   corrections: ServerCorrection[];
 }
 
-/** Load a saved set: its results, its images (as Files the console can
- *  decode like fresh uploads), and the reviewer corrections. */
+/** Load a saved set: its results and reviewer corrections. The images are not
+ *  downloaded here; `show` receives their API URLs, and the browser fetches
+ *  each one only when it is displayed. */
 export async function openSet(
-  id: string, decode: (files: Array<{ id: string; file: File }>) => Promise<UploadItem[]>,
+  id: string,
+  show: (images: Array<{ id: string; filename: string; url: string }>) => UploadItem[],
 ): Promise<OpenedSet> {
   const res = await fetch(`${API_BASE}/v1/sets/${id}`, { credentials: 'include', cache: 'no-store' });
   const body = await jsonOrError<{
     id: string; name: string; products: WireProduct[]; corrections: ServerCorrection[];
   }>(res, 'Could not open that set.');
 
-  const files = await Promise.all(body.products.flatMap((p) => p.images).map(async (img) => {
-    const r = await fetch(`${API_BASE}/v1/sets/${id}/images/${img.image_id}`, { credentials: 'include' });
-    if (!r.ok) return null;
-    const blob = await r.blob();
-    return { id: img.image_id, file: new File([blob], img.filename, { type: blob.type }) };
-  }));
-  const present = files.filter((f): f is { id: string; file: File } => f !== null);
-  const items = await decode(present);
+  const items = show(body.products.flatMap((p) => p.images).map((img) => ({
+    id: img.image_id,
+    filename: img.filename,
+    url: `${API_BASE}/v1/sets/${encodeURIComponent(id)}/images/${encodeURIComponent(img.image_id)}`,
+  })));
 
   return {
     set: { id: body.id, name: body.name },
     // Saved image ids are already unique, so the UI uses them as-is.
     run: adaptProducts(body.products, items, (serverId) => serverId, 0),
-    files: present,
     corrections: body.corrections,
   };
 }

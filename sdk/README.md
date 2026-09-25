@@ -78,7 +78,8 @@ await hanger.tag(batch1, { setId: set.id });
 await hanger.tag(batch2, { setId: set.id });
 
 const saved = await hanger.getSet(set.id);   // products + reviewer corrections
-await hanger.tag(images, { save: false });   // throwaway run
+await hanger.tag(images);                    // not saved (API-key runs save only when asked)
+await hanger.tag(images, { save: true });    // saved to a new, default-named set
 ```
 
 ## Batch jobs
@@ -184,7 +185,7 @@ new Hanger({
   apiKey:     process.env.HANGER_API_KEY, // or HANGER_API_KEY
   baseUrl:    'https://api.example.com',  // or HANGER_BASE_URL
   timeout:    120_000,                    // per request, ms
-  maxRetries: 2,                          // retries 429 and 5xx
+  maxRetries: 2,                          // 429 and 5xx; tag() retries 429 only
 });
 ```
 

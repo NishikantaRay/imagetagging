@@ -1,3 +1,5 @@
+// Must stay first: other modules read process.env at import time.
+import './env.js';
 import { randomUUID } from 'node:crypto';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
@@ -33,6 +35,9 @@ import {
 const PORT = Number(process.env.PORT ?? 4000);
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_IMAGES_PER_REQUEST = 24;
+/** Formats every provider accepts. Anything else would fail per image at the
+ *  vendor, so it is refused up front instead. */
+const ACCEPTED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 
 /** Resolve which provider, model and key a request should run with.
  *  Precedence: explicit request > stored BYOK key > server env key. */
@@ -135,6 +140,11 @@ function requireAuth(req: Request, res: Response): User | null {
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_IMAGE_BYTES, files: MAX_IMAGES_PER_REQUEST },
+  fileFilter: (_req, file, cb) => {
+    if (ACCEPTED_TYPES.has(file.mimetype)) return cb(null, true);
+    cb(new InvalidRequest(
+      `${file.originalname} is ${file.mimetype || 'an unknown type'}. Send JPEG, PNG, WebP or GIF images.`));
+  },
 });
 
 /** Group files into products by SKU-style filename stem, matching how catalog
@@ -187,10 +197,11 @@ function requireReady(r: Resolved, res: Response): boolean {
   return false;
 }
 
-/** Where a run's results are saved. Signed-in runs save by default: into
- *  `set_id` when given, otherwise a new set named `set_name`. `save=false`
- *  opts out. Anonymous runs are never saved. Responds and returns undefined
- *  on a bad request. */
+/** Where a run's results are saved: into `set_id` when given, otherwise a new
+ *  set named `set_name`. Console (cookie) runs save by default; API-key runs
+ *  save only when they name a set or pass `save=true`, so scripted calls
+ *  don't pile up sets. `save=false` always opts out. Anonymous runs are never
+ *  saved. Responds and returns undefined on a bad request. */
 interface SaveTarget { setId?: string; newName?: string }
 
 function saveTarget(req: Request, res: Response): SaveTarget | null | undefined {
@@ -201,7 +212,8 @@ function saveTarget(req: Request, res: Response): SaveTarget | null | undefined 
   };
   const setId = pick('set_id');
   const setName = pick('set_name');
-  if (pick('save') === 'false') return null;
+  const save = pick('save');
+  if (save === 'false') return null;
 
   if (!req.user) {
     if (setId || setName) {
@@ -217,6 +229,7 @@ function saveTarget(req: Request, res: Response): SaveTarget | null | undefined 
     }
     return { setId };
   }
+  if (req.viaApiKey && !setName && save !== 'true') return null;
   if (setName) {
     const invalid = validateSetName(setName);
     if (invalid) {
@@ -373,7 +386,7 @@ app.post('/v1/keys', (req, res) => {
   const { provider, api_key: apiKey, label } = req.body as
     { provider?: string; api_key?: string; label?: string };
 
-  if (!provider || !apiKey) {
+  if (typeof provider !== 'string' || typeof apiKey !== 'string' || !provider || !apiKey.trim()) {
     res.status(400).json({ error: { type: 'invalid_request', message: 'provider and api_key are required.' } });
     return;
   }
@@ -388,11 +401,12 @@ app.post('/v1/keys', (req, res) => {
     res.status(400).json({ error: { type: 'invalid_request', message: 'The local mock needs no key.' } });
     return;
   }
-  if (info.keyPrefix && !apiKey.startsWith(info.keyPrefix)) {
+  const trimmed = apiKey.trim();
+  if (info.keyPrefix && !trimmed.startsWith(info.keyPrefix)) {
     res.status(400).json({ error: { type: 'invalid_request', message: `A ${info.label} key normally starts with "${info.keyPrefix}". Check you pasted the right one.` } });
     return;
   }
-  res.status(201).json({ key: saveKey(user.id, info.id, apiKey.trim(), label) });
+  res.status(201).json({ key: saveKey(user.id, info.id, trimmed, label) });
 });
 
 /** Confirm a provider's credentials actually work, by running one tiny image

@@ -96,8 +96,12 @@ export function userIdForApiKey(raw: string): string | null {
   for (const k of file.keys) {
     const stored = Buffer.from(k.hash, 'hex');
     if (stored.length === candidate.length && timingSafeEqual(stored, candidate)) {
-      k.last_used_at = new Date().toISOString();
-      persist(file);
+      // Rewriting the file on every request races with key creation and
+      // revocation; a minute's precision is plenty for "last used".
+      if (!k.last_used_at || Date.now() - Date.parse(k.last_used_at) > 60_000) {
+        k.last_used_at = new Date().toISOString();
+        persist(file);
+      }
       return k.userId;
     }
   }

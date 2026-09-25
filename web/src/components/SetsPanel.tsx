@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { deleteSet, listSets, renameSet, type SaveTo, type SetListing } from '@/lib/apiClient';
 
 const when = (iso: string) =>
@@ -16,6 +16,8 @@ export function SetsPanel({ onOpen, onClose }: {
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  /** Set by Escape, so the blur that follows closing the input doesn't save. */
+  const cancelled = useRef(false);
 
   const reload = useCallback(async () => {
     try {
@@ -26,12 +28,14 @@ export function SetsPanel({ onOpen, onClose }: {
   }, []);
   useEffect(() => { void reload(); }, [reload]);
 
-  const commitRename = async (id: string) => {
+  const commitRename = async (id: string, current: string) => {
     const name = draft.trim();
     setEditing(null);
-    if (!name) return;
+    if (cancelled.current) { cancelled.current = false; return; }
+    if (!name || name === current) return;
     try {
       await renameSet(id, name);
+      setError(null);
       await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not rename that set.');
@@ -86,10 +90,11 @@ export function SetsPanel({ onOpen, onClose }: {
                     autoFocus value={draft} maxLength={120}
                     aria-label="Set name"
                     onChange={(e) => setDraft(e.target.value)}
-                    onBlur={() => void commitRename(s.id)}
+                    // Saving happens on blur only; Enter blurs, so it can't save twice.
+                    onBlur={() => void commitRename(s.id, s.name)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') void commitRename(s.id);
-                      if (e.key === 'Escape') setEditing(null);
+                      if (e.key === 'Enter') e.currentTarget.blur();
+                      if (e.key === 'Escape') { cancelled.current = true; e.currentTarget.blur(); }
                     }}
                     className="w-full rounded-lg border border-accent bg-raised px-2 py-1 text-[13.5px] outline-none"
                   />

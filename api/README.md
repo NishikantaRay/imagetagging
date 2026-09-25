@@ -44,8 +44,9 @@ npm run dev                            # :4000
 | `GET` | `/v1/sets/:id/images/:imageId` | A saved source image |
 | `PUT`/`DELETE` | `/v1/sets/:id/corrections` | Record or undo a reviewer correction |
 
-Signed-in runs are saved to a set: pass `set_id` to append to one, `set_name`
-to name a new one, or `save=false` to skip. Full details are in
+Console (cookie) runs are saved to a set by default: pass `set_id` to append
+to one, `set_name` to name a new one, or `save=false` to skip. API-key runs are
+saved only when they pass `set_id`, `set_name` or `save=true`. Full details are in
 [docs/api-reference.md](../docs/api-reference.md#saved-result-sets).
 
 ```bash

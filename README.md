@@ -29,7 +29,7 @@ tried without uploading anything or setting up a key.
 | Path | What it is | Stack |
 |---|---|---|
 | [api/](api/) | The tagging service: auth, BYOK key storage, extraction, multi-image merge, and sync and batch endpoints | Node 18+, Express 5, TypeScript |
-| [sdk/](sdk/) | `@hanger/sdk` 0.2.0: typed client for every endpoint, batch-job polling, and the local sample-content generator | TypeScript, zero runtime deps |
+| [sdk/](sdk/) | `@hanger/sdk` 0.2.1: typed client for every endpoint, batch-job polling, and the local sample-content generator | TypeScript, zero runtime deps |
 | [web/](web/) | Landing page and the tagging console at `/app` | Next.js 15, React 19, Tailwind 4 |
 | [demo/](demo/) | The original single-file prototype (static HTML + JS, fully client-side) | Vanilla JS |
 | [docs/](docs/) | Detailed documentation (start below) | — |
@@ -42,7 +42,7 @@ deterministic `mock` provider, and the console has an in-browser Demo mode.
 ```bash
 # 1. API on :4000
 cd api
-cp .env.example .env          # optional: add provider keys and a MASTER_KEY
+cp .env.example .env          # optional: add provider keys and a MASTER_KEY (loaded at startup)
 npm install
 npm run dev
 

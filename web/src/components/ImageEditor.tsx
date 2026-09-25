@@ -38,6 +38,9 @@ function sourceRect(v: Variant, w: number, h: number, box: Box | null) {
 function loadEl(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const el = new Image();
+    // Saved-set images come from the API origin; a CORS load with the session
+    // cookie keeps the canvas exportable. Blob URLs are same-origin anyway.
+    if (!url.startsWith('blob:')) el.crossOrigin = 'use-credentials';
     el.onload = () => resolve(el);
     el.onerror = () => reject(new Error('decode failed'));
     el.src = url;

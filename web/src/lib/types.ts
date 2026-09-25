@@ -40,11 +40,17 @@ export type AttributeDef = SingleValuedDef | MultiValuedDef;
 /** A single uploaded image plus the metadata the pipeline needs. */
 export interface UploadItem {
   readonly id: string;
+  /** For a saved-set image (`remote`), an empty placeholder carrying the name. */
   readonly file: File;
   readonly hash: number;
+  /** A blob: URL for a local upload, or the API URL of a saved-set image. */
   readonly url: string;
+  /** 0 for saved-set images, which are never downloaded up front. */
   readonly width: number;
   readonly height: number;
+  /** A saved-set image, served by the API. Its bytes aren't held in the page,
+   *  so it can be shown but not re-tagged. */
+  readonly remote?: boolean;
 }
 
 export interface SecondaryColor {
